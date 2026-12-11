@@ -1,0 +1,4 @@
+streamlit
+tensorflow   # use the SAME version that Colab printed during training, e.g. tensorflow==2.19.0
+pillow
+numpy
