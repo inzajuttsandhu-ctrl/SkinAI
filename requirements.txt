@@ -1,4 +1,6 @@
 streamlit
-tensorflow   # use the SAME version that Colab printed during training, e.g. tensorflow==2.19.0
+tensorflow==2.21.0   # same version Colab used for training
 pillow
 numpy
+pandas
+fpdf2                # PDF reports

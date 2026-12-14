@@ -1,310 +1,578 @@
 """
-SkinAI – Streamlit web app
+SkinAI – Streamlit web app (v5.0, dashboard design)
 Run:  streamlit run app.py
-Needs skinai_model.keras and class_names.json in the same folder.
-Needs .streamlit/config.toml (dark theme) in the same folder too.
+Needs skinai_model.keras and class_names.json in the same folder,
+plus ai_engine.py, chatbot.py and records.py (the AI modules).
 Educational prototype only – NOT a medical diagnostic tool.
+
+Pages
+  Analyze          – image + symptoms -> TTA prediction, uncertainty, Grad-CAM,
+                     K-Means affected area, skin check, AI guide, PDF, feedback
+  Assistant        – offline NLP chatbot (TF-IDF + cosine similarity)
+  Patient Records  – saved scans, history and comparison
+  Model Insights   – metrics, dataset, training plots, AI techniques
 """
+import hashlib
 import json
+import re
+from datetime import datetime
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 import streamlit as st
 import tensorflow as tf
 from PIL import Image
 
-IMG_SIZE = (224, 224)          # must match the size used in training
-LOW_CONFIDENCE = 0.60          # below this we warn the user
+import ai_engine as ae
+import chatbot
+import records
+
+APP_DIR = Path(__file__).resolve().parent
+LOW_CONFIDENCE = 0.60          # below this the result is marked "Uncertain"
+VERSION = "v5.0"
+
+# Results on the held-out test set (from the training notebook)
+TEST_METRICS = {
+    "accuracy": 0.6787,
+    "per_class": {
+        "Acne":      (0.635, 0.856, 0.729),
+        "Eczema":    (0.645, 0.763, 0.700),
+        "Psoriasis": (0.761, 0.530, 0.625),
+    },
+}
+DATASET_COUNTS = {"Acne": 882, "Eczema": 1235, "Psoriasis": 1757}
 
 # ---- Dark Beige Boxes & Deep Forest Green Accents Palette ----
-BG           = "#160E0A"       # Deep warm dark canvas
-SIDEBAR_BG   = "#1D140F"       # Warm dark sidebar
-CARD_BG      = "#3A2D22"       # Rich dark beige / warm umber box fill
-CARD_DARK    = "#2C2219"       # Slightly deeper dark beige for inner dropzone & status
-BORDER       = "#5A4737"       # Warm beige-brown border
-BORDER_SOFT  = "#4A3A2D"       # Subtle dark beige border
+BG           = "#160E0A"
+SIDEBAR_BG   = "#10291A"       # dark forest green sidebar
+CARD_BG      = "#2A2019"
+CARD_RAISED  = "#3A2D22"
+CARD_DARK    = "#211812"
+BORDER       = "#4A3A2D"
+BORDER_SOFT  = "#3A2D23"
+GREEN_DARK   = "#1F4E2E"
+GREEN_HOVER  = "#27613A"
+GREEN_ACCENT = "#4E8B63"
+GREEN_BRIGHT = "#5FC487"
+GREEN_TEXT   = "#B8DEC4"
+TAN          = "#D49B54"
+TAN_SOFT     = "#3A2918"
+RUST         = "#D07A6A"
+RUST_SOFT    = "#3A201C"
+NOTICE_BG    = "#2E2216"
+NOTICE_BDR   = "#5E4329"
+TEXT         = "#F2ECE6"
+MUTED        = "#B3A69B"
+FAINT        = "#7F7268"
 
-GREEN_DARK   = "#1F4E2E"       # Deep forest green fill (button, badge, pill)
-GREEN_HOVER  = "#27613A"       # Deeper forest green hover
-GREEN_ACCENT = "#4E8B63"       # Muted dark-medium green for SVG icons & indicator dot
-GREEN_TEXT   = "#B8DEC4"       # Soft readable mint-sage text on dark green
-
-TAN          = "#D49B54"       # Warm ochre/tan for Eczema pill
-TAN_SOFT     = "#332518"
-
-RUST         = "#C96A5B"       # Muted terracotta/maroon for Psoriasis pill
-RUST_SOFT    = "#361E1B"
-
-NOTICE_BG    = "#3B2B1C"       # Warm dark beige-amber notice fill
-NOTICE_BDR   = "#6E4E30"
-NOTICE_ICON  = "#D99B4E"
-
-TEXT         = "#F2ECE6"       # Crisp warm off-white text
-MUTED        = "#B8ABA0"       # Warm sand-taupe secondary text
-
-CLASS_COLORS = [(GREEN_TEXT, GREEN_DARK), (TAN, TAN_SOFT), (RUST, RUST_SOFT)]
+# text colour, soft fill, bar colour for each class (in class_names order)
+CLASS_COLORS = [(GREEN_TEXT, GREEN_DARK, GREEN_BRIGHT), (TAN, TAN_SOFT, TAN), (RUST, RUST_SOFT, RUST)]
 
 st.set_page_config(
-    page_title="SkinAI — AI Dermatology Classifier",
+    page_title="SkinAI — AI Dermatology Assistant",
     page_icon="🔬",
-    layout="centered"
+    layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-st.markdown(f"""
-<style>
-    /* Global Background & Typography */
-    [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
-        background-color: {BG} !important;
-        color: {TEXT} !important;
-    }}
-    [data-testid="stHeader"] {{
-        background-color: transparent !important;
-    }}
-    .block-container {{
-        max-width: 780px;
-        padding-top: 2.2rem;
-        padding-bottom: 2.5rem;
-    }}
+# =====================================================================
+# Styles
+# =====================================================================
+ROOT_VARS = f"""
+:root {{
+  --bg:{BG}; --sidebar:{SIDEBAR_BG}; --card:{CARD_BG}; --raised:{CARD_RAISED}; --sunk:{CARD_DARK};
+  --border:{BORDER}; --border-soft:{BORDER_SOFT};
+  --green-dark:{GREEN_DARK}; --green-hover:{GREEN_HOVER}; --green:{GREEN_ACCENT};
+  --green-bright:{GREEN_BRIGHT}; --green-text:{GREEN_TEXT};
+  --tan:{TAN}; --tan-soft:{TAN_SOFT}; --rust:{RUST}; --rust-soft:{RUST_SOFT};
+  --notice:{NOTICE_BG}; --notice-border:{NOTICE_BDR};
+  --text:{TEXT}; --muted:{MUTED}; --faint:{FAINT};
+}}
+"""
 
-    /* Remove default markdown wrapper borders */
-    [data-testid="stMarkdownContainer"], [data-testid="stMarkdown"] {{
-        border: none !important;
-        outline: none !important;
-    }}
+CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
-    /* Sidebar Styling */
-    [data-testid="stSidebar"] {{
-        background-color: {SIDEBAR_BG} !important;
-        border-right: 1px solid {BORDER_SOFT} !important;
-    }}
-    [data-testid="stSidebar"] * {{
-        color: {TEXT} !important;
-    }}
-    [data-testid="stSidebar"] hr {{
-        border-color: {BORDER_SOFT} !important;
-        margin: 14px 0 !important;
-    }}
+html, body, [class*="css"], .stApp, button, input, textarea, select {
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif !important;
+}
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] { background: var(--bg) !important; color: var(--text); }
 
-    /* Top Header Card (Dark Beige) */
-    .skinai-header {{
-        background-color: {CARD_BG};
-        border: 1px solid {BORDER};
-        border-radius: 12px;
-        padding: 24px 28px;
-        margin-bottom: 14px;
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 16px;
-    }}
-    .skinai-header h1 {{
-        margin: 0;
-        font-size: 1.85rem;
-        color: {TEXT};
-        font-weight: 700;
-        letter-spacing: -0.02em;
-        line-height: 1.15;
-    }}
-    .skinai-header p {{
-        margin: 8px 0 0 0;
-        color: {MUTED};
-        font-size: 0.92rem;
-    }}
-    .skinai-badge {{
-        border: 1px solid {GREEN_ACCENT};
-        color: {GREEN_TEXT};
-        background-color: {GREEN_DARK};
-        border-radius: 6px;
-        padding: 5px 12px;
-        font-size: 0.76rem;
-        font-weight: 500;
-        white-space: nowrap;
-    }}
+/* ---------- hide Streamlit's own chrome ---------- */
+[data-testid="stDecoration"], [data-testid="stStatusWidget"], [data-testid="stToolbarActions"],
+[data-testid="stAppDeployButton"], [data-testid="stMainMenu"], #MainMenu, footer { display: none !important; }
+/* sidebar always stays open: hide the collapse arrow, keep the re-open arrow visible just in case */
+[data-testid="stSidebarCollapseButton"] { display: none !important; }
+[data-testid="stExpandSidebarButton"] { display: flex !important; background: #1F4E2E !important;
+  border: 1px solid #4E8B63 !important; border-radius: 9px !important; }
+[data-testid="stExpandSidebarButton"] svg { color: #FFFFFF !important; fill: #FFFFFF !important; }
+[data-testid="stHeader"] { background: transparent !important; height: 2.5rem; }
 
-    /* Notice Box (Dark Beige-Amber) */
-    .skinai-warning {{
-        background-color: {NOTICE_BG};
-        border: 1px solid {NOTICE_BDR};
-        color: {TEXT};
-        padding: 14px 18px;
-        border-radius: 10px;
-        margin-bottom: 16px;
-        font-size: 0.88rem;
-        line-height: 1.45;
-        display: flex;
-        align-items: flex-start;
-        gap: 12px;
-    }}
-    .skinai-warning b {{
-        color: {TEXT};
-        font-weight: 600;
-    }}
+/* ---------- page width ---------- */
+.block-container, [data-testid="stMainBlockContainer"] {
+  max-width: 1240px !important; padding-top: 1.6rem !important; padding-bottom: 3rem !important;
+}
 
-    /* Result / Content Cards (Dark Beige) */
-    .skinai-card {{
-        background-color: {CARD_BG};
-        border: 1px solid {BORDER};
-        border-radius: 12px;
-        padding: 22px;
-        margin-bottom: 14px;
-    }}
-    .skinai-card h3 {{
-        color: {TEXT};
-        margin-top: 0;
-        font-weight: 600;
-        font-size: 1.05rem;
-    }}
+/* ---------- sidebar ---------- */
+[data-testid="stSidebar"] { background: var(--sidebar) !important; border-right: 1px solid var(--border-soft) !important; }
+[data-testid="stSidebar"] * { color: var(--text); }
+[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] { padding-top: 0.6rem; }
+.sb-brand { display:flex; align-items:center; gap:12px; padding: 4px 4px 18px 4px; border-bottom: 1px solid var(--border-soft); margin-bottom: 18px; }
+.sb-logo { width:40px; height:40px; border-radius:11px; background: var(--green-dark); border:1px solid var(--green);
+           display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+.sb-name { font-size: 1.2rem; font-weight: 800; letter-spacing: -0.02em; line-height:1.1; }
+.sb-tag  { font-size: 0.72rem; color: var(--muted) !important; margin-top: 3px; }
+.sb-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase;
+            color: var(--faint) !important; margin: 4px 0 8px 6px; }
 
-    /* Uploader Frame & Dropzone (Dark Beige) */
-    [data-testid="stFileUploader"] {{
-        background-color: {CARD_BG};
-        border: 1px solid {BORDER};
-        border-radius: 12px;
-        padding: 18px;
-        margin-bottom: 14px;
-    }}
-    [data-testid="stFileUploaderDropzone"] {{
-        border: 1.5px dashed {BORDER} !important;
-        border-radius: 10px !important;
-        background-color: {CARD_DARK} !important;
-        padding: 36px 20px !important;
-        display: flex !important;
-        flex-direction: column !important;
-        align-items: center !important;
-        justify-content: center !important;
-        text-align: center !important;
-        transition: border-color 0.2s ease;
-    }}
-    [data-testid="stFileUploaderDropzone"]:hover {{
-        border-color: {GREEN_ACCENT} !important;
-    }}
-    [data-testid="stFileUploaderDropzoneInstructions"] {{
-        display: flex !important;
-        flex-direction: column !important;
-        align-items: center !important;
-        text-align: center !important;
-        margin-bottom: 12px !important;
-    }}
-    [data-testid="stFileUploaderDropzoneInstructions"] svg {{
-        fill: {MUTED} !important;
-        width: 34px !important;
-        height: 34px !important;
-        margin-bottom: 8px !important;
-    }}
-    [data-testid="stFileUploaderDropzoneInstructions"] span {{
-        color: {TEXT} !important;
-        font-size: 1rem !important;
-        font-weight: 600 !important;
-    }}
-    [data-testid="stFileUploaderDropzoneInstructions"] small {{
-        color: {MUTED} !important;
-        font-size: 0.82rem !important;
-        margin-top: 4px !important;
-    }}
+/* navigation = styled radio group */
+[data-testid="stSidebar"] [data-testid="stRadio"] > label { display: none !important; }
+[data-testid="stSidebar"] [data-testid="stElementContainer"]:has([data-testid="stRadio"]),
+[data-testid="stSidebar"] [data-testid="stRadio"], [data-testid="stSidebar"] [data-testid="stRadio"] > div { width: 100% !important; }
+[data-testid="stSidebar"] [role="radiogroup"] { gap: 3px !important; width: 100% !important; align-items: stretch !important; }
+[data-testid="stSidebar"] [role="radiogroup"] > div { width: 100% !important; display: flex !important; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"] {
+  display: flex !important; flex: 1 1 auto; width: 100% !important; box-sizing: border-box; margin: 0 !important; padding: 10px 12px !important; border-radius: 9px;
+  border: 1px solid transparent; cursor: pointer; transition: background .15s ease;
+}
+[data-testid="stSidebar"] [data-testid="stRadioOption"] > div > div:first-child:not([data-testid]) { display: none !important; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"] p { font-size: 0.92rem !important; font-weight: 500; color: var(--muted) !important; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"]:hover { background: var(--card); }
+[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] { background: var(--green-dark); border-color: var(--green); }
+[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] p { color: #fff !important; font-weight: 600; }
 
-    /* Deep Forest Green Upload & Analyze Buttons */
-    [data-testid="stFileUploaderDropzone"] button,
-    .stButton > button {{
-        background-color: {GREEN_DARK} !important;
-        color: {TEXT} !important;
-        border: 1px solid {GREEN_ACCENT} !important;
-        border-radius: 7px !important;
-        font-weight: 600 !important;
-        transition: background-color 0.2s ease;
-    }}
-    [data-testid="stFileUploaderDropzone"] button {{
-        padding: 8px 20px !important;
-        font-size: 0.88rem !important;
-        margin-top: 4px !important;
-    }}
-    .stButton > button {{
-        padding: 10px 20px !important;
-        border-radius: 8px !important;
-        margin-top: 8px !important;
-    }}
-    [data-testid="stFileUploaderDropzone"] button:hover,
-    .stButton > button:hover {{
-        background-color: {GREEN_HOVER} !important;
-    }}
-
-    /* Pills & Badges */
-    .skinai-pill {{
-        display: inline-block;
-        border-radius: 999px;
-        padding: 4px 13px;
-        font-size: 0.8rem;
-        font-weight: 600;
-        margin: 3px 5px 3px 0;
-        border: 1px solid;
-    }}
-    .skinai-result-pill {{
-        display: inline-block;
-        border-radius: 999px;
-        padding: 8px 20px;
-        font-size: 1.1rem;
-        font-weight: 700;
-        margin: 6px 0 16px 0;
-        border: 1px solid;
-    }}
-
-    /* Bottom Status Bar (Dark Beige) */
-    .skinai-status {{
-        background-color: {CARD_BG};
-        border: 1px solid {BORDER};
-        border-radius: 10px;
-        padding: 13px 18px;
-        color: {TEXT};
-        font-size: 0.88rem;
-        display: flex;
-        align-items: center;
-        gap: 11px;
-    }}
-    .skinai-dot {{
-        width: 9px;
-        height: 9px;
-        border-radius: 50%;
-        background-color: {GREEN_ACCENT};
-        display: inline-block;
-        flex-shrink: 0;
-    }}
-
-    /* Probability Bars */
-    .skinai-classrow {{
-        display: flex;
-        justify-content: space-between;
-        font-weight: 500;
-        color: {TEXT};
-        margin-top: 12px;
-        margin-bottom: 4px;
-        font-size: 0.9rem;
-    }}
-    .stProgress > div > div > div > div {{ background-color: #4CD17E !important; }}
-    .stProgress > div > div > div {{ background-color: #FFFFFF !important; }}
-
-    [data-testid="stImage"] img {{
-        border-radius: 10px;
-    }}
-</style>
-""", unsafe_allow_html=True)
+.sb-card { background: var(--card); border: 1px solid var(--border-soft); border-radius: 12px; padding: 14px; margin-top: 18px; }
+.sb-row { display:flex; justify-content:space-between; align-items:center; font-size: 0.8rem; padding: 5px 0; }
+.sb-row span:first-child { color: var(--muted) !important; }
+.sb-row b { font-weight: 600; }
+.sb-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background: var(--green-bright); margin-right:6px;
+          box-shadow: 0 0 0 3px rgba(95,196,135,.18); }
+.sb-foot { font-size: 0.7rem; color: var(--faint) !important; margin-top: 18px; line-height: 1.5; padding-left: 4px; }
 
 
+/* ---------- dark green sidebar ---------- */
+[data-testid="stSidebar"] { background: linear-gradient(180deg, #123020 0%, #0E2418 100%) !important;
+                            border-right: 1px solid #1F4E2E !important; }
+[data-testid="stSidebar"] .sb-brand { border-bottom-color: rgba(184,222,196,0.14); }
+[data-testid="stSidebar"] .sb-logo { background: rgba(255,255,255,0.06); border-color: rgba(184,222,196,0.35); }
+[data-testid="stSidebar"] .sb-tag, [data-testid="stSidebar"] .sb-row span:first-child { color: #A9C7B3 !important; }
+[data-testid="stSidebar"] .sb-label, [data-testid="stSidebar"] .sb-foot { color: #7FA38C !important; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"] p { color: #CFE3D5 !important; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"]:hover { background: rgba(255,255,255,0.06) !important; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] {
+  background: #2C6B43 !important; border-color: #5FC487 !important; box-shadow: 0 4px 14px rgba(0,0,0,0.25); }
+[data-testid="stSidebar"] .sb-card { background: rgba(0,0,0,0.22); border-color: rgba(184,222,196,0.14); }
+[data-testid="stSidebarCollapseButton"] svg, [data-testid="stSidebarHeader"] svg { color: #A9C7B3 !important; fill: #A9C7B3 !important; }
+
+/* ---------- page header ---------- */
+.page-head { display:flex; justify-content:space-between; align-items:flex-end; gap: 16px; margin: 0 0 18px 0;
+             padding-bottom: 16px; border-bottom: 1px solid var(--border-soft); }
+.page-eyebrow { font-size: 0.72rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--green); }
+.page-title { font-size: 1.75rem; font-weight: 800; letter-spacing: -0.025em; margin-top: 4px; line-height: 1.15; color: var(--text); }
+.page-sub { color: var(--muted); font-size: 0.92rem; margin-top: 6px; }
+.page-badge { display:inline-flex; align-items:center; gap:6px; font-size: 0.74rem; font-weight: 600; white-space: nowrap;
+              color: var(--green-text); background: var(--green-dark); border: 1px solid var(--green); border-radius: 999px; padding: 6px 12px; }
+
+/* ---------- cards (keyed bordered containers) ---------- */
+[class*="st-key-card_"] {
+  background: var(--card) !important; border: 1px solid var(--border-soft) !important;
+  border-radius: 14px !important; padding: 18px 20px !important;
+  box-shadow: 0 1px 0 rgba(255,255,255,0.02) inset, 0 8px 24px rgba(0,0,0,0.18);
+}
+.card-title { display:flex; align-items:center; gap: 10px; margin-bottom: 8px; }
+[data-testid="stHeaderActionElements"], .stMarkdown h1 a, .stMarkdown h2 a, .stMarkdown h3 a, .stMarkdown h4 a { display: none !important; }
+.card-icon { width: 32px; height: 32px; border-radius: 9px; background: var(--sunk); border: 1px solid var(--border-soft);
+             display:flex; align-items:center; justify-content:center; flex-shrink: 0; }
+.card-title h4 { margin: 0 !important; padding: 0 !important; font-size: 0.98rem !important; font-weight: 700 !important; color: var(--text) !important; }
+.card-title .sub { font-size: 0.78rem; color: var(--muted); margin-top: 1px; }
+.card-step { margin-left:auto; white-space: nowrap; align-self:flex-start; margin-top:4px; font-size: 0.68rem; font-weight: 700; color: var(--faint); letter-spacing: .08em; }
+
+/* ---------- inputs ---------- */
+[data-testid="stWidgetLabel"] p, label p { font-size: 0.8rem !important; color: var(--muted) !important; font-weight: 500 !important; }
+[data-baseweb="input"], [data-baseweb="select"] > div, [data-baseweb="textarea"] {
+  background: var(--sunk) !important; border: 1px solid var(--border) !important; border-radius: 9px !important;
+}
+[data-baseweb="input"]:focus-within, [data-baseweb="select"] > div:focus-within, [data-baseweb="textarea"]:focus-within {
+  border-color: var(--green) !important; box-shadow: 0 0 0 3px rgba(78,139,99,.22) !important;
+}
+[data-baseweb="input"] input, [data-baseweb="select"] div { color: var(--text) !important; }
+[data-testid="stNumberInput"] button { background: var(--sunk) !important; border: none !important; }
+[data-testid="stRadio"] [role="radiogroup"] label div:first-child[class] { border-color: var(--green) !important; }
+
+/* tabs */
+[data-baseweb="tab-list"] { gap: 4px; border-bottom: 1px solid var(--border-soft) !important; }
+[data-baseweb="tab"] { background: transparent !important; padding: 8px 14px !important; }
+[data-baseweb="tab"] p { font-size: 0.86rem !important; font-weight: 600 !important; color: var(--muted) !important; }
+[data-baseweb="tab"][aria-selected="true"] p { color: var(--text) !important; }
+[data-baseweb="tab-highlight"] { background: var(--green-bright) !important; height: 2px !important; }
+[data-baseweb="tab-border"] { display: none !important; }
+
+/* file uploader */
+[data-testid="stFileUploaderDropzone"] {
+  background: var(--sunk) !important; border: 1.5px dashed var(--border) !important; border-radius: 12px !important; padding: 26px 16px !important;
+}
+[data-testid="stFileUploaderDropzone"]:hover { border-color: var(--green) !important; }
+[data-testid="stFileUploaderDropzoneInstructions"] * { color: var(--muted) !important; }
+[data-testid="stFileUploaderFile"] { background: var(--sunk); border-radius: 9px; }
+[data-testid="stCameraInput"] > div { border-radius: 12px; overflow: hidden; }
+
+/* buttons */
+.stButton > button, [data-testid="stDownloadButton"] button, [data-testid="stFileUploaderDropzone"] button,
+[data-testid="stCameraInput"] button {
+  background: var(--raised) !important; color: var(--text) !important; border: 1px solid var(--border) !important;
+  border-radius: 9px !important; font-weight: 600 !important; font-size: 0.86rem !important; padding: 9px 16px !important;
+  transition: all .15s ease;
+}
+.stButton > button:hover, [data-testid="stDownloadButton"] button:hover { border-color: var(--green) !important; background: #43352A !important; }
+.stButton > button[kind="primary"], [data-testid="stDownloadButton"] button,
+[data-testid="stFileUploaderDropzone"] button {
+  background: var(--green-dark) !important; border-color: var(--green) !important;
+}
+.stButton > button[kind="primary"]:hover, [data-testid="stDownloadButton"] button:hover { background: var(--green-hover) !important; }
+.stButton > button[kind="primary"] { padding: 12px 16px !important; font-size: 0.95rem !important; }
+.stButton > button:disabled { opacity: .75; }
+
+/* expanders */
+[data-testid="stExpander"] details { background: var(--sunk) !important; border: 1px solid var(--border-soft) !important; border-radius: 11px !important; }
+[data-testid="stExpander"] summary p { font-size: 0.88rem !important; font-weight: 600 !important; color: var(--text) !important; }
+
+/* images */
+[data-testid="stImage"] img, [data-testid="stImage"] { border-radius: 10px; }
+[data-testid="stImageCaption"], [data-testid="caption"] { color: var(--muted) !important; font-size: 0.76rem !important; }
+
+/* dataframes & charts */
+[data-testid="stDataFrame"] { border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; }
+
+/* chat */
+[data-testid="stChatMessage"] { background: var(--card) !important; border: 1px solid var(--border-soft); border-radius: 12px; padding: 12px 14px !important; }
+[data-testid="stChatInput"] > div { background: var(--card) !important; border: 1px solid var(--border) !important; border-radius: 12px !important; }
+[data-testid="stChatInput"] textarea { color: var(--text) !important; }
+[data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] { background: var(--bg) !important; }
+
+/* ---------- custom components ---------- */
+.notice { display:flex; gap: 10px; align-items:flex-start; background: var(--notice); border: 1px solid var(--notice-border);
+          border-radius: 11px; padding: 11px 14px; font-size: 0.84rem; color: var(--text); line-height: 1.5; margin-bottom: 16px; }
+.notice b { color: var(--tan); }
+.notice.warn { margin: 12px 0 0 0; }
+
+.hero { display:flex; justify-content:space-between; align-items:center; gap: 18px; }
+.eyebrow { font-size: 0.7rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
+.hero-title { font-size: 2.1rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; margin-top: 6px; }
+.hero-sub { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
+.badges { display:flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.badge { display:inline-flex; align-items:center; gap:6px; font-size: 0.74rem; font-weight: 600; border-radius: 999px;
+         padding: 5px 11px; border: 1px solid var(--border); background: var(--sunk); color: var(--text); }
+.badge.ok   { color: var(--green-text); background: var(--green-dark); border-color: var(--green); }
+.badge.warn { color: var(--tan); background: var(--tan-soft); border-color: var(--notice-border); }
+.ring { position: relative; width: 116px; height: 116px; flex-shrink: 0; }
+.ring-label { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+.ring-label b { font-size: 1.45rem; font-weight: 800; letter-spacing: -0.02em; }
+.ring-label span { font-size: 0.66rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; margin-top: 1px; }
+
+.pbar { margin: 12px 0 2px 0; }
+.pbar-head { display:flex; justify-content:space-between; font-size: 0.86rem; margin-bottom: 6px; }
+.pbar-head span:first-child { font-weight: 600; }
+.pbar-head span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+.pbar-track { height: 8px; border-radius: 999px; background: var(--sunk); border: 1px solid var(--border-soft); overflow: hidden; }
+.pbar-fill { height: 100%; border-radius: 999px; }
+
+.stats { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; }
+.stats.three { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.stat { background: var(--sunk); border: 1px solid var(--border-soft); border-radius: 11px; padding: 12px 14px; }
+.stat .k { font-size: 0.7rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.stat .v { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.02em; margin-top: 4px; }
+.stat .s { font-size: 0.72rem; color: var(--faint); margin-top: 2px; }
+
+.guide { display:flex; gap: 12px; align-items:flex-start; }
+.guide p { margin: 0; font-size: 0.9rem; line-height: 1.6; }
+.note { color: var(--muted); font-size: 0.78rem; line-height: 1.5; margin-top: 8px; }
+
+.tbl { width: 100%; border-collapse: collapse; font-size: 0.84rem; border: none !important; }
+.tbl th, .tbl td { border-left: none !important; border-right: none !important; border-top: none !important; }
+.tbl th { text-align: left; font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+          color: var(--faint); padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.tbl td { padding: 10px 10px; border-bottom: 1px solid var(--border-soft); color: var(--text); vertical-align: top; }
+.tbl tr:last-child td { border-bottom: none; }
+.tbl td.num { font-variant-numeric: tabular-nums; }
+.tag { display:inline-block; font-size: 0.7rem; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: var(--sunk);
+       border: 1px solid var(--border-soft); color: var(--muted); white-space: nowrap; }
+
+.empty { text-align:center; padding: 34px 18px 26px 18px; }
+.empty-icon { width: 64px; height: 64px; border-radius: 18px; margin: 0 auto 14px auto; background: var(--sunk);
+              border: 1px solid var(--border-soft); display:flex; align-items:center; justify-content:center; }
+.empty h3 { font-size: 1.15rem !important; font-weight: 700 !important; margin: 0 0 6px 0 !important; padding: 0 !important; }
+.empty p { color: var(--muted); font-size: 0.88rem; max-width: 420px; margin: 0 auto; line-height: 1.55; }
+.steps { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin-top: 22px; text-align:left; }
+.step { background: var(--sunk); border: 1px solid var(--border-soft); border-radius: 11px; padding: 12px; }
+.step .n { width: 22px; height: 22px; border-radius: 7px; background: var(--green-dark); border: 1px solid var(--green);
+           color: var(--green-text); font-size: 0.72rem; font-weight: 700; display:flex; align-items:center; justify-content:center; }
+.step .t { font-size: 0.82rem; font-weight: 600; margin-top: 8px; }
+.step .d { font-size: 0.72rem; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+.feature-list { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px 16px; margin-top: 18px; text-align:left; }
+.feature { display:flex; gap: 8px; align-items:center; font-size: 0.8rem; color: var(--muted); }
+
+.ctx { display:flex; align-items:center; gap: 10px; background: var(--sunk); border: 1px solid var(--border-soft);
+       border-radius: 11px; padding: 11px 13px; font-size: 0.84rem; }
+.ctx b { color: var(--text); }
+
+
+/* =================== STYLISH LAYER =================== */
+@keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes shine  { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+@keyframes pulse  { 0%,100% { box-shadow: 0 0 0 0 rgba(95,196,135,.45); } 50% { box-shadow: 0 0 0 10px rgba(95,196,135,0); } }
+@keyframes drawRing { from { stroke-dasharray: 0 999; } }
+@keyframes floaty { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes growBar { from { width: 0; } }
+
+/* glowing background */
+.stApp {
+  background:
+    radial-gradient(900px 500px at 12% -5%, rgba(78,139,99,0.20), transparent 60%),
+    radial-gradient(700px 500px at 100% 10%, rgba(212,155,84,0.10), transparent 60%),
+    radial-gradient(800px 600px at 60% 110%, rgba(78,139,99,0.10), transparent 60%),
+    var(--bg) !important;
+  background-attachment: fixed !important;
+}
+[data-testid="stAppViewContainer"], [data-testid="stMain"] { background: transparent !important; }
+
+/* hero banner page header */
+.banner {
+  position: relative; overflow: hidden; border-radius: 20px; padding: 26px 30px; margin-bottom: 22px;
+  background: linear-gradient(120deg, rgba(31,78,46,0.95) 0%, rgba(26,54,36,0.92) 45%, rgba(58,45,34,0.92) 100%);
+  border: 1px solid rgba(95,196,135,0.35);
+  box-shadow: 0 18px 50px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.06);
+  animation: fadeUp .5s ease both;
+}
+.banner::before {   /* dotted grid */
+  content: ""; position: absolute; inset: 0; opacity: .18;
+  background-image: radial-gradient(rgba(184,222,196,0.9) 1px, transparent 1px); background-size: 18px 18px;
+  mask-image: linear-gradient(90deg, transparent 35%, #000 100%); -webkit-mask-image: linear-gradient(90deg, transparent 35%, #000 100%);
+}
+.banner::after {    /* glow orb */
+  content: ""; position: absolute; width: 320px; height: 320px; right: -80px; top: -150px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(95,196,135,0.45), transparent 65%); filter: blur(8px);
+}
+.banner-inner { position: relative; z-index: 1; display:flex; justify-content:space-between; align-items:center; gap: 20px; }
+.banner .page-eyebrow { color: #9FE0B6; display:inline-flex; align-items:center; gap:8px; }
+.banner .page-eyebrow::before { content:""; width: 18px; height: 2px; background: #5FC487; border-radius: 2px; }
+.banner .page-title {
+  font-size: 2.15rem; margin-top: 6px;
+  background: linear-gradient(90deg, #FFFFFF 0%, #DDF3E4 45%, #E8C08A 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.banner .page-sub { color: #CFE3D5; max-width: 640px; }
+.banner-art { width: 86px; height: 86px; border-radius: 24px; flex-shrink: 0; display:flex; align-items:center; justify-content:center;
+  background: linear-gradient(145deg, rgba(255,255,255,0.14), rgba(255,255,255,0.03)); border: 1px solid rgba(184,222,196,0.35);
+  backdrop-filter: blur(6px); box-shadow: 0 10px 30px rgba(0,0,0,0.3); animation: floaty 4s ease-in-out infinite; }
+.banner .page-badge { background: rgba(0,0,0,0.25); border-color: rgba(95,196,135,0.6); margin-top: 12px; }
+
+/* glass cards with hover glow */
+[class*="st-key-card_"] {
+  background: linear-gradient(160deg, rgba(52,40,31,0.78), rgba(33,25,19,0.78)) !important;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(120,96,74,0.45) !important;
+  animation: fadeUp .45s ease both;
+  transition: border-color .2s ease, box-shadow .2s ease, transform .2s ease;
+}
+[class*="st-key-card_"]:hover {
+  border-color: rgba(95,196,135,0.55) !important;
+  box-shadow: 0 0 0 1px rgba(95,196,135,0.15), 0 14px 40px rgba(0,0,0,0.35), 0 0 30px rgba(78,139,99,0.12) !important;
+}
+.card-icon { background: linear-gradient(145deg, #1F4E2E, #163A23) !important; border-color: rgba(95,196,135,0.45) !important;
+             box-shadow: 0 4px 12px rgba(31,78,46,0.45); }
+.card-icon svg { stroke: #B8DEC4; }
+.card-step { color: #9FE0B6 !important; background: rgba(31,78,46,0.55); border: 1px solid rgba(95,196,135,0.35);
+             padding: 3px 8px; border-radius: 999px; font-size: 0.62rem !important; }
+
+/* result hero: gradient frame + glowing ring */
+[class*="st-key-card_result"] {
+  background: linear-gradient(135deg, rgba(31,78,46,0.55), rgba(42,32,25,0.85) 55%) !important;
+  border-color: rgba(95,196,135,0.5) !important;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.35), 0 0 40px rgba(78,139,99,0.18) !important;
+}
+.hero-title { font-size: 2.6rem !important; text-shadow: 0 0 30px rgba(95,196,135,0.35); }
+.ring svg circle:last-of-type { animation: drawRing 1.2s cubic-bezier(.2,.8,.2,1) both; filter: drop-shadow(0 0 8px rgba(95,196,135,0.6)); }
+.ring { filter: drop-shadow(0 8px 20px rgba(0,0,0,0.35)); }
+
+/* probability bars: gradient + shine */
+.pbar-track { height: 10px !important; background: rgba(0,0,0,0.35) !important; }
+.pbar-fill { position: relative; overflow: hidden; animation: growBar 1s cubic-bezier(.2,.8,.2,1) both;
+             box-shadow: 0 0 12px rgba(95,196,135,0.35); }
+.pbar-fill::after { content:""; position:absolute; top:0; bottom:0; width: 40%;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.35), transparent); animation: shine 2.4s ease-in-out infinite; }
+
+/* stat tiles: accent line + hover */
+.stat { position: relative; overflow: hidden; background: linear-gradient(160deg, rgba(0,0,0,0.25), rgba(0,0,0,0.12)) !important;
+        transition: transform .2s ease, border-color .2s ease; }
+.stat::before { content:""; position:absolute; left:0; top:0; right:0; height: 2px;
+                background: linear-gradient(90deg, #5FC487, #D49B54); opacity: .8; }
+.stat:hover { transform: translateY(-2px); border-color: rgba(95,196,135,0.5) !important; }
+.stat .v { background: linear-gradient(90deg, #FFFFFF, #CDEFD8); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* buttons: gradient primary with glow */
+.stButton > button[kind="primary"], [data-testid="stDownloadButton"] button {
+  background: linear-gradient(135deg, #2E7A4A 0%, #1F4E2E 100%) !important; border: 1px solid rgba(95,196,135,0.7) !important;
+  box-shadow: 0 8px 22px rgba(31,78,46,0.45), inset 0 1px 0 rgba(255,255,255,0.12) !important; color: #fff !important;
+}
+.stButton > button:hover, [data-testid="stDownloadButton"] button:hover { transform: translateY(-1px); }
+.stButton > button[kind="primary"]:hover, [data-testid="stDownloadButton"] button:hover {
+  box-shadow: 0 12px 30px rgba(46,122,74,0.55), 0 0 0 3px rgba(95,196,135,0.15) !important;
+}
+.stButton > button[kind="primary"]:disabled { background: rgba(31,78,46,0.4) !important; box-shadow: none !important; }
+
+/* sidebar extras */
+.sb-logo { animation: pulse 2.8s ease-in-out infinite; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] {
+  background: linear-gradient(90deg, #2E7A4A, #1F5233) !important; position: relative;
+}
+[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"]::before {
+  content:""; position:absolute; left: -1px; top: 8px; bottom: 8px; width: 3px; border-radius: 3px; background: #9FE0B6;
+  box-shadow: 0 0 10px #5FC487;
+}
+.sb-dot { animation: pulse 2s ease-in-out infinite; }
+
+/* empty states */
+.empty-icon { background: linear-gradient(145deg, #1F4E2E, #142F1E) !important; border-color: rgba(95,196,135,0.45) !important;
+              animation: floaty 3.5s ease-in-out infinite; box-shadow: 0 10px 30px rgba(31,78,46,0.45); }
+.empty-icon svg { stroke: #B8DEC4; }
+.step { transition: transform .2s ease, border-color .2s ease; }
+.step:hover { transform: translateY(-3px); border-color: rgba(95,196,135,0.5) !important; }
+
+/* chat bubbles: user on the right in green */
+[data-testid="stChatMessage"] { animation: fadeUp .35s ease both; }
+[data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) {
+  flex-direction: row-reverse; width: 80% !important; margin-left: auto !important; box-sizing: border-box;
+  background: linear-gradient(135deg, #2E7A4A, #1F4E2E) !important; border-color: rgba(95,196,135,0.55) !important;
+}
+[data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) [data-testid="stChatMessageContent"] { text-align: right; }
+[data-testid="stChatMessage"]:has([aria-label="Chat message from assistant"]) { width: 90% !important; box-sizing: border-box; }
+[data-testid="stChatMessageAvatarCustom"] { background: linear-gradient(145deg, #1F4E2E, #142F1E) !important; border-radius: 9px !important; }
+
+/* tabs pill style */
+[data-baseweb="tab-list"] { background: rgba(0,0,0,0.25); padding: 4px; border-radius: 11px; border: 1px solid var(--border-soft) !important; }
+[data-baseweb="tab"] { border-radius: 8px !important; }
+[data-baseweb="tab"][aria-selected="true"] { background: linear-gradient(135deg, #2E7A4A, #1F4E2E) !important; }
+[data-baseweb="tab"][aria-selected="true"] p { color: #fff !important; }
+[data-baseweb="tab-highlight"] { display: none !important; }
+
+/* images */
+[data-testid="stImage"] img { box-shadow: 0 10px 26px rgba(0,0,0,0.35); transition: transform .25s ease; }
+[data-testid="stImage"] img:hover { transform: scale(1.02); }
+
+/* custom scrollbar */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #3A2D22; border-radius: 10px; border: 2px solid #160E0A; }
+::-webkit-scrollbar-thumb:hover { background: #4E8B63; }
+
+@media (max-width: 900px) {
+  .stats { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .steps { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .hero { flex-direction: column; align-items: flex-start; }
+}
+"""
+st.markdown(f"<style>{ROOT_VARS}{CSS}</style>", unsafe_allow_html=True)
+
+
+# =====================================================================
+# Icons (inline SVG, Lucide-style)
+# =====================================================================
+ICON_PATHS = {
+    "logo":    '<path d="M6 18h8"/><path d="M3 22h18"/><path d="M14 22a7 7 0 1 0 0-14h-1"/><path d="M9 14h2"/>'
+               '<path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"/><path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/>',
+    "user":    '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+    "image":   '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+    "clip":    '<rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>',
+    "activity":'<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+    "eye":     '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    "steth":   '<path d="M11 2v2"/><path d="M5 2v2"/><path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"/><path d="M8 15a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/>',
+    "file":    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 13H8"/><path d="M16 17H8"/><path d="M16 13h-2"/>',
+    "alert":   '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    "check":   '<path d="M20 6 9 17l-5-5"/>',
+    "chat":    '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+    "db":      '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/>',
+    "chart":   '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
+    "layers":  '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+    "brain":   '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M12 5v13"/>',
+    "shield":  '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+    "scan":    '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>',
+}
+
+
+def icon(name, size=17, color=GREEN_ACCENT, stroke=1.9):
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" '
+            f'stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{ICON_PATHS[name]}</svg>')
+
+
+# =====================================================================
+# Small UI helpers
+# =====================================================================
+def html(markup):
+    st.markdown(markup, unsafe_allow_html=True)
+
+
+def card(key):
+    """A real card: a bordered Streamlit container styled through its key."""
+    return st.container(border=True, key=f"card_{key}")
+
+
+def card_title(icon_name, title, sub="", step=""):
+    sub_html = f'<div class="sub">{sub}</div>' if sub else ""
+    step_html = f'<div class="card-step">{step}</div>' if step else ""
+    html(f'<div class="card-title"><div class="card-icon">{icon(icon_name, 16)}</div>'
+         f'<div><h4>{title}</h4>{sub_html}</div>{step_html}</div>')
+
+
+PAGE_ART = {"Diagnostics": "scan", "Assistant": "chat", "Records": "db", "Model": "brain"}
+
+
+def page_header(eyebrow, title, sub, badge=None):
+    badge_html = f'<span class="page-badge">{badge}</span>' if badge else ""
+    art = icon(PAGE_ART.get(eyebrow, "logo"), 40, "#DDF3E4", 1.6)
+    html(f'<div class="banner"><div class="banner-inner"><div><div class="page-eyebrow">{eyebrow}</div>'
+         f'<div class="page-title">{title}</div><div class="page-sub">{sub}</div>{badge_html}</div>'
+         f'<div class="banner-art">{art}</div></div></div>')
+
+
+def stats(items, three=False):
+    tiles = "".join(f'<div class="stat"><div class="k">{k}</div><div class="v">{v}</div><div class="s">{s}</div></div>'
+                    for k, v, s in items)
+    html(f'<div class="stats{" three" if three else ""}">{tiles}</div>')
+
+
+def badge(text, kind=""):
+    return f'<span class="badge {kind}">{text}</span>'
+
+
+def ring(value, color):
+    r, c = 46, 2 * np.pi * 46
+    return (f'<div class="ring"><svg width="116" height="116" viewBox="0 0 116 116">'
+            f'<circle cx="58" cy="58" r="{r}" fill="none" stroke="{CARD_DARK}" stroke-width="10"/>'
+            f'<circle cx="58" cy="58" r="{r}" fill="none" stroke="{color}" stroke-width="10" stroke-linecap="round" '
+            f'stroke-dasharray="{c * value:.1f} {c:.1f}" transform="rotate(-90 58 58)"/></svg>'
+            f'<div class="ring-label"><b>{value:.0%}</b><span>confidence</span></div></div>')
+
+
+def prob_bars(probs, names):
+    out = ""
+    for i in np.argsort(probs)[::-1]:
+        bar = CLASS_COLORS[i % len(CLASS_COLORS)][2]
+        out += (f'<div class="pbar"><div class="pbar-head"><span>{names[i]}</span><span>{probs[i]:.1%}</span></div>'
+                f'<div class="pbar-track"><div class="pbar-fill" style="width:{probs[i] * 100:.1f}%;background:{bar};"></div></div></div>')
+    html(out)
+
+
+# =====================================================================
+# Model
+# =====================================================================
 @st.cache_resource
 def load_model_and_classes():
-    model = tf.keras.models.load_model("skinai_model.keras")
-    with open("class_names.json") as f:
+    model = tf.keras.models.load_model(APP_DIR / "skinai_model.keras")
+    with open(APP_DIR / "class_names.json") as f:
         class_names = json.load(f)
     return model, class_names
 
 
-def preprocess(image: Image.Image) -> np.ndarray:
-    image = image.convert("RGB").resize(IMG_SIZE)
-    arr = np.asarray(image, dtype=np.float32)
-    return np.expand_dims(arr, axis=0)
-
-
-def pill_colors(i):
-    return CLASS_COLORS[i % len(CLASS_COLORS)]
-
-
-# ---------------- UI ----------------
 try:
     model, class_names = load_model_and_classes()
 except Exception as e:
@@ -312,105 +580,8 @@ except Exception as e:
              f"class_names.json are next to app.py.\n\nDetails: {e}")
     st.stop()
 
-# Clean Professional Microscope SVG (Deep Green Accent)
-MICROSCOPE_SVG_LG = f"""<svg width="34" height="34" viewBox="0 0 24 24" fill="none"
-    stroke="{GREEN_ACCENT}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M6 18h8"/>
-    <path d="M3 22h18"/>
-    <path d="M14 22a7 7 0 1 0 0-14h-1"/>
-    <path d="M9 14h2"/>
-    <path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"/>
-    <path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/>
-</svg>"""
 
-MICROSCOPE_SVG_SM = f"""<svg width="24" height="24" viewBox="0 0 24 24" fill="none"
-    stroke="{GREEN_ACCENT}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M6 18h8"/>
-    <path d="M3 22h18"/>
-    <path d="M14 22a7 7 0 1 0 0-14h-1"/>
-    <path d="M9 14h2"/>
-    <path d="M9 12a2 2 0 0 1-2-2V6h6v4a2 2 0 0 1-2 2Z"/>
-    <path d="M12 6V3a1 1 0 0 0-1-1H9a1 1 0 0 0-1 1v3"/>
-</svg>"""
-
-ALERT_SVG = f"""<svg width="18" height="18" viewBox="0 0 24 24" fill="none"
-    stroke="{NOTICE_ICON}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-    style="flex-shrink:0; margin-top:2px;">
-    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
-    <path d="M12 9v4"/>
-    <path d="M12 17h.01"/>
-</svg>"""
-
-INPUT_SVG = f"""<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
-    stroke="{MUTED}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
-    style="vertical-align:-2px; margin-right:6px;">
-    <rect width="18" height="18" x="3" y="3" rx="2"/>
-    <path d="M9 9h.01"/>
-    <path d="M15 9h.01"/>
-    <path d="M9 15h6"/>
-</svg>"""
-
-# Sidebar
-with st.sidebar:
-    st.markdown(f"""
-    <div style="display:flex; align-items:center; gap:10px; margin-bottom:2px;">
-        {MICROSCOPE_SVG_SM}
-        <span style="font-size:1.35rem; font-weight:700; color:{TEXT};">SkinAI</span>
-    </div>
-    <div style="color:{MUTED}; font-size:0.8rem; margin-left:34px;">University AI Research Project</div>
-    """, unsafe_allow_html=True)
-
-    st.markdown("---")
-    st.markdown(f'<div style="font-size:1.05rem; font-weight:700; margin-bottom:12px;">About</div>', unsafe_allow_html=True)
-
-    st.markdown(f'<div style="font-size:0.82rem; font-weight:600; color:{MUTED};">Model</div>', unsafe_allow_html=True)
-    st.markdown(f'<div style="font-size:0.88rem; margin-bottom:14px; line-height:1.4;">MobileNetV2 (Transfer Learning) + custom classifier head</div>', unsafe_allow_html=True)
-
-    st.markdown(f'<div style="font-size:0.82rem; font-weight:600; color:{MUTED}; margin-bottom:6px;">Classes</div>', unsafe_allow_html=True)
-    pills_html = "".join(
-        f'<span class="skinai-pill" style="color:{c};background-color:{s};border-color:{c}55;">{name}</span>'
-        for name, (c, s) in zip(class_names, (pill_colors(i) for i in range(len(class_names))))
-    )
-    st.markdown(f'<div style="margin-bottom:16px;">{pills_html}</div>', unsafe_allow_html=True)
-
-    st.markdown(f'<div style="font-size:0.82rem; font-weight:600; color:{MUTED}; margin-bottom:4px;">Input</div>', unsafe_allow_html=True)
-    st.markdown(f'<div style="font-size:0.88rem;">{INPUT_SVG}224 × 224 RGB image</div>', unsafe_allow_html=True)
-
-    st.markdown("---")
-    st.markdown(f'<div style="font-size:0.75rem; color:{MUTED}; line-height:1.4;">TensorFlow / Keras • Streamlit Web UI • Prototype v2.1</div>', unsafe_allow_html=True)
-
-# Main Header Card
-st.markdown(f"""
-<div class="skinai-header">
-    <div>
-        <div style="display:flex; align-items:center; gap:12px;">
-            {MICROSCOPE_SVG_LG}
-            <h1>SkinAI</h1>
-        </div>
-        <p>AI-Powered Skin Condition Image Classification • University AI Project</p>
-    </div>
-    <span class="skinai-badge">Educational Research Prototype</span>
-</div>
-""", unsafe_allow_html=True)
-
-# Disclaimer Banner
-st.markdown(f"""
-<div class="skinai-warning">
-    {ALERT_SVG}
-    <div><b>Notice:</b> Educational prototype only. This is not a medical diagnosis. Please consult a qualified dermatologist for any skin concern.</div>
-</div>
-""", unsafe_allow_html=True)
-
-STETHOSCOPE_SVG = f"""<svg width="18" height="18" viewBox="0 0 24 24" fill="none"
-    stroke="{GREEN_ACCENT}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
-    style="flex-shrink:0; margin-top:2px;">
-    <path d="M4.8 2.3A.3.3 0 1 0 4.8 2.3"/>
-    <path d="M8 2v4a4 4 0 0 1-4 4v0a4 4 0 0 0-4 4v2a6 6 0 0 0 6 6 6 6 0 0 0 6-6v-2"/>
-    <path d="M12 12a4 4 0 0 0 4-4V2"/>
-    <circle cx="20" cy="10" r="2"/>
-</svg>"""
-
-# Simple rule-based guidance per class — plain-language next steps, not a diagnosis.
+# Rule-based expert system: plain-language next steps per class (not a diagnosis)
 CLASS_ADVICE = {
     "Acne": {
         "tip": "Gentle cleansing, non-comedogenic products, and a consistent skincare routine often help mild acne.",
@@ -427,91 +598,721 @@ CLASS_ADVICE = {
 }
 
 
-def render_ai_guide(predicted_class, confidence):
+def guide_parts(predicted_class, confidence):
     advice = CLASS_ADVICE.get(predicted_class)
     if confidence < LOW_CONFIDENCE or advice is None:
-        body = ("The result isn't confident enough to go on. Please show this image "
-                "to a dermatologist for a proper diagnosis.")
-    else:
-        body = (f"{advice['tip']} <b>See a doctor if</b> {advice['see_doctor_if']}")
+        return None, ("The result isn't confident enough to go on. Please show this image "
+                      "to a dermatologist for a proper diagnosis.")
+    return advice["tip"], advice["see_doctor_if"]
 
-    st.markdown(f"""
-    <div class="skinai-warning" style="margin-top:8px;">
-        {STETHOSCOPE_SVG}
-        <div><b>AI Guide:</b> {body}
-            <div style="color:{MUTED}; font-size:0.8rem; margin-top:6px;">
-                This is an automated suggestion, not a medical diagnosis.
+
+def guide_text(predicted_class, confidence):
+    tip, rest = guide_parts(predicted_class, confidence)
+    return rest if tip is None else f"{tip} See a doctor if {rest}"
+
+
+# =====================================================================
+# Sidebar
+# =====================================================================
+NAV = ["Analyze", "Assistant", "Patient Records", "Model Insights"]
+NAV_ICONS = ["scan", "chat", "db", "chart"]
+
+SKIN_TIPS = [
+    "Apply moisturiser within 3 minutes of bathing to lock in water — it helps eczema-prone skin.",
+    "Use a broad-spectrum SPF 30+ sunscreen daily, even on cloudy days.",
+    "Don't pop pimples — it pushes bacteria deeper and can leave scars.",
+    "Lukewarm showers are kinder to dry skin than hot ones.",
+    "Stress can trigger psoriasis and eczema flares — sleep and rest matter.",
+    "Change pillowcases often if you have acne on your face.",
+    "Pat skin dry with a towel instead of rubbing it.",
+    "Choose fragrance-free products if your skin is sensitive.",
+]
+
+
+def _nav_icon_css():
+    """Give each navigation item its own icon (SVG used as a CSS mask)."""
+    from urllib.parse import quote
+    rules = []
+    for n, name in enumerate(NAV_ICONS, start=1):
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" '
+               f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{ICON_PATHS[name]}</svg>')
+        url = f'url("data:image/svg+xml,{quote(svg)}")'
+        rules.append(f'[data-testid="stSidebar"] [role="radiogroup"] > div:nth-child({n}) [data-testid="stRadioOption"]::after '
+                     f'{{ -webkit-mask-image: {url}; mask-image: {url}; }}')
+    return "\n".join(rules)
+
+
+SIDEBAR_CSS = """
+[data-testid="stSidebar"] {
+  background:
+    radial-gradient(260px 220px at 0% 0%, rgba(95,196,135,0.28), transparent 70%),
+    radial-gradient(240px 260px at 100% 100%, rgba(212,155,84,0.14), transparent 70%),
+    linear-gradient(180deg, #13361F 0%, #0D2516 55%, #0A1D11 100%) !important;
+}
+[data-testid="stSidebar"]::before {
+  content: ""; position: absolute; inset: 0 0 auto 0; height: 230px; pointer-events: none; opacity: .22;
+  background-image: radial-gradient(rgba(184,222,196,0.9) 1px, transparent 1px); background-size: 16px 16px;
+  mask-image: linear-gradient(180deg, #000, transparent); -webkit-mask-image: linear-gradient(180deg, #000, transparent);
+}
+/* brand */
+.sbx-brand { position: relative; display:flex; align-items:center; gap: 13px; padding: 16px 14px; margin: 0 0 20px 0;
+  border-radius: 16px; background: linear-gradient(135deg, rgba(255,255,255,0.10), rgba(255,255,255,0.02));
+  border: 1px solid rgba(184,222,196,0.22); box-shadow: 0 10px 30px rgba(0,0,0,0.30), inset 0 1px 0 rgba(255,255,255,0.08); }
+.sbx-logo { position: relative; width: 46px; height: 46px; border-radius: 14px; flex-shrink: 0; display:flex; align-items:center; justify-content:center;
+  background: linear-gradient(145deg, #5FC487, #2E7A4A); box-shadow: 0 0 0 4px rgba(95,196,135,0.15), 0 8px 22px rgba(46,122,74,0.6);
+  animation: pulse 2.8s ease-in-out infinite; }
+.sbx-name { font-size: 1.35rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1;
+  background: linear-gradient(90deg, #FFFFFF, #BFEBCF); -webkit-background-clip: text; background-clip: text; color: transparent !important; }
+.sbx-tag { font-size: 0.72rem; color: #A9C7B3 !important; margin-top: 5px; }
+.sbx-ver { position: absolute; top: 10px; right: 10px; font-size: 0.6rem; font-weight: 700; letter-spacing: .06em;
+  color: #0E2418 !important; background: #9FE0B6; border-radius: 999px; padding: 2px 7px; }
+.sbx-label { display:flex; align-items:center; gap: 8px; font-size: 0.66rem; font-weight: 700; letter-spacing: .12em;
+  text-transform: uppercase; color: #7FA38C !important; margin: 4px 0 10px 4px; }
+.sbx-label::after { content:""; flex: 1; height: 1px; background: linear-gradient(90deg, rgba(184,222,196,0.25), transparent); }
+
+/* nav items with icons */
+[data-testid="stSidebar"] [data-testid="stRadioOption"] { position: relative; padding: 11px 12px 11px 50px !important;
+  border-radius: 12px !important; transition: all .2s ease !important; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"]::after {
+  content: ""; position: absolute; left: 14px; top: 50%; width: 18px; height: 18px; transform: translateY(-50%);
+  background: #8FB79C; -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  transition: background .2s ease; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"]:hover { background: rgba(255,255,255,0.07) !important; transform: translateX(3px); }
+[data-testid="stSidebar"] [data-testid="stRadioOption"]:hover::after { background: #DDF3E4; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] {
+  background: linear-gradient(90deg, rgba(95,196,135,0.35), rgba(46,122,74,0.25)) !important;
+  border: 1px solid rgba(159,224,182,0.55) !important;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.30), 0 0 22px rgba(95,196,135,0.25), inset 0 1px 0 rgba(255,255,255,0.10) !important; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"]::after { background: #FFFFFF; }
+[data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"]::before { left: -1px; top: 10px; bottom: 10px; }
+
+/* model health card */
+.sbx-card { position: relative; overflow: hidden; border-radius: 16px; padding: 14px; margin-top: 18px;
+  background: linear-gradient(160deg, rgba(0,0,0,0.30), rgba(0,0,0,0.12)); border: 1px solid rgba(184,222,196,0.16); }
+.sbx-health { display:flex; align-items:center; gap: 14px; }
+.sbx-ring { position: relative; width: 64px; height: 64px; flex-shrink: 0; }
+.sbx-ring b { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size: 0.82rem; font-weight: 800; }
+.sbx-ring svg circle:last-of-type { animation: drawRing 1.4s cubic-bezier(.2,.8,.2,1) both; filter: drop-shadow(0 0 5px rgba(95,196,135,0.7)); }
+.sbx-h-title { font-size: 0.86rem; font-weight: 700; }
+.sbx-h-sub { font-size: 0.72rem; color: #A9C7B3 !important; margin-top: 3px; line-height: 1.4; }
+.sbx-online { display:inline-flex; align-items:center; gap: 6px; font-size: 0.68rem; font-weight: 700; color: #9FE0B6 !important;
+  background: rgba(95,196,135,0.14); border: 1px solid rgba(95,196,135,0.35); border-radius: 999px; padding: 2px 8px; margin-top: 6px; }
+.sbx-tiles { display:grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.sbx-tile { border-radius: 11px; padding: 9px 10px; background: rgba(255,255,255,0.05); border: 1px solid rgba(184,222,196,0.12);
+  transition: transform .2s ease, border-color .2s ease; }
+.sbx-tile:hover { transform: translateY(-2px); border-color: rgba(159,224,182,0.45); }
+.sbx-tile .v { font-size: 1.05rem; font-weight: 800; letter-spacing: -0.02em; }
+.sbx-tile .k { font-size: 0.64rem; color: #A9C7B3 !important; text-transform: uppercase; letter-spacing: .07em; margin-top: 1px; }
+
+/* tip card */
+.sbx-tip { position: relative; border-radius: 16px; padding: 14px 14px 14px 14px; margin-top: 14px; overflow: hidden;
+  background: linear-gradient(135deg, rgba(212,155,84,0.22), rgba(212,155,84,0.06)); border: 1px solid rgba(212,155,84,0.40); }
+.sbx-tip::after { content:""; position:absolute; right:-30px; top:-30px; width: 90px; height: 90px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(232,192,138,0.35), transparent 70%); }
+.sbx-tip-h { display:flex; align-items:center; gap: 7px; font-size: 0.68rem; font-weight: 800; letter-spacing: .1em;
+  text-transform: uppercase; color: #E8C08A !important; }
+.sbx-tip p { margin: 7px 0 0 0 !important; font-size: 0.8rem !important; line-height: 1.5; color: #F2E6D6 !important; }
+
+.sbx-foot { display:flex; align-items:center; gap: 10px; margin-top: 16px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(0,0,0,0.20); border: 1px solid rgba(184,222,196,0.10); }
+.sbx-avatar { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; display:flex; align-items:center; justify-content:center;
+  background: linear-gradient(145deg, #D49B54, #9C6A2F); font-size: 0.72rem; font-weight: 800; color: #1D140F !important; }
+.sbx-foot .t { font-size: 0.74rem; font-weight: 700; }
+.sbx-foot .s { font-size: 0.64rem; color: #7FA38C !important; margin-top: 1px; }
+"""
+
+
+def mini_ring(value, size=64, stroke=7):
+    r = (size - stroke) / 2
+    c = 2 * np.pi * r
+    return (f'<div class="sbx-ring"><svg width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
+            f'<circle cx="{size/2}" cy="{size/2}" r="{r}" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="{stroke}"/>'
+            f'<circle cx="{size/2}" cy="{size/2}" r="{r}" fill="none" stroke="url(#sbxg)" stroke-width="{stroke}" '
+            f'stroke-linecap="round" stroke-dasharray="{c * value:.1f} {c:.1f}" transform="rotate(-90 {size/2} {size/2})"/>'
+            f'<defs><linearGradient id="sbxg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9FE0B6"/>'
+            f'<stop offset="1" stop-color="#D49B54"/></linearGradient></defs></svg><b>{value:.0%}</b></div>')
+
+
+html(f"<style>{SIDEBAR_CSS}\n{_nav_icon_css()}</style>")
+
+with st.sidebar:
+    html(f'<div class="sbx-brand"><span class="sbx-ver">{VERSION.upper()}</span>'
+         f'<div class="sbx-logo">{icon("logo", 24, "#FFFFFF", 2)}</div>'
+         f'<div><div class="sbx-name">SkinAI</div><div class="sbx-tag">AI Dermatology Assistant</div></div></div>')
+    html('<div class="sbx-label">Workspace</div>')
+    page = st.radio("Navigate", NAV, key="page", label_visibility="collapsed")
+
+    history_df = records.load_history()
+    saved_count = len(history_df)
+    patient_count = history_df["patient"].nunique() if saved_count else 0
+    tip = SKIN_TIPS[datetime.now().timetuple().tm_yday % len(SKIN_TIPS)]
+    html(f"""
+    <div class="sbx-label" style="margin-top:20px;">Model health</div>
+    <div class="sbx-card">
+        <div class="sbx-health">
+            {mini_ring(TEST_METRICS['accuracy'])}
+            <div>
+                <div class="sbx-h-title">MobileNetV2</div>
+                <div class="sbx-h-sub">Test accuracy on unseen images</div>
+                <span class="sbx-online"><span class="sb-dot" style="margin:0;"></span>Online</span>
             </div>
         </div>
+        <div class="sbx-tiles">
+            <div class="sbx-tile"><div class="v">{len(class_names)}</div><div class="k">Classes</div></div>
+            <div class="sbx-tile"><div class="v">3.9K</div><div class="k">Train images</div></div>
+            <div class="sbx-tile"><div class="v">{saved_count}</div><div class="k">Saved scans</div></div>
+            <div class="sbx-tile"><div class="v">{patient_count}</div><div class="k">Patients</div></div>
+        </div>
     </div>
-    """, unsafe_allow_html=True)
+    <div class="sbx-tip">
+        <div class="sbx-tip-h">{icon("activity", 13, "#E8C08A", 2.4)} Skin tip of the day</div>
+        <p>{tip}</p>
+    </div>
+    <div class="sbx-foot">
+        <div class="sbx-avatar">AI</div>
+        <div><div class="t">University AI Project</div><div class="s">Educational prototype · not a medical device</div></div>
+    </div>
+    """)
 
 
-# Image input — upload a file, or take a photo with the camera
-tab_upload, tab_camera = st.tabs(["📤 Upload Image", "📷 Take a Photo"])
+# =====================================================================
+# PAGE 1 — ANALYZE
+# =====================================================================
+def analyze_image(img):
+    """Run every AI step once and keep the results (so other buttons don't erase them)."""
+    batch = ae.preprocess(img)
+    single, tta = ae.predict_tta(model, img)                     # Test-Time Augmentation
+    uncertainty = ae.mc_dropout_uncertainty(model, batch)        # Monte Carlo Dropout
+    image_top = int(np.argmax(tta))
+    try:
+        overlay = ae.heatmap_overlay(img, ae.grad_cam(model, batch, image_top))   # Grad-CAM
+    except Exception:
+        overlay = None          # never let the heatmap break the main prediction
+    skin = ae.detect_skin(img)                                   # out-of-distribution check
+    return {
+        "scan_id": records.new_scan_id(),
+        "time": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+        "single_probs": single, "tta_probs": tta, "image_top": image_top,
+        "uncertainty": uncertainty, "overlay": overlay, "skin": skin,
+        "area": ae.affected_area(img, skin["mask"]),             # K-Means
+        "quality": ae.image_quality(img),
+    }
 
-image = None
-with tab_upload:
-    uploaded = st.file_uploader(
-        "Upload Skin Image",
-        type=["jpg", "jpeg", "png", "webp"],
-        label_visibility="collapsed"
-    )
-    if uploaded is not None:
-        image = Image.open(uploaded)
 
-with tab_camera:
-    photo = st.camera_input("Take a photo", label_visibility="collapsed")
-    if photo is not None:
-        image = Image.open(photo)
-
-if image is not None:
-    st.markdown('<div class="skinai-card">', unsafe_allow_html=True)
-    st.image(image, caption="Current patient image (224 × 224 input)", use_container_width=True)
-    analyze = st.button("Analyze Skin Image", type="primary", use_container_width=True)
-    st.markdown('</div>', unsafe_allow_html=True)
-
-    if analyze:
-        with st.spinner("Analyzing image..."):
-            probs = model.predict(preprocess(image), verbose=0)[0]
-
-        top = int(np.argmax(probs))
-        confidence = float(probs[top])
-        top_color, top_soft = pill_colors(list(class_names).index(class_names[top]))
-
-        st.markdown(f"""
-        <div class="skinai-card">
-            <h3>Classification Result</h3>
-            <span class="skinai-result-pill" style="color:{top_color};background-color:{top_soft};border-color:{top_color}55;">
-                {class_names[top]} — {confidence:.1%}
-            </span>
-        """, unsafe_allow_html=True)
-
-        if confidence < LOW_CONFIDENCE:
-            st.markdown(f"""
-            <div class="skinai-warning" style="margin-top:8px;">
-                {ALERT_SVG}
-                <div>The model confidence is below 60%. The image may be unclear or outside the trained skin condition categories.</div>
+def empty_state():
+    with card("empty"):
+        features = ["Test-Time Augmentation", "Monte Carlo uncertainty", "Grad-CAM explanation",
+                    "K-Means affected area", "Bayesian symptom fusion", "PDF report & records"]
+        feats = "".join(f'<div class="feature">{icon("check", 14, GREEN_BRIGHT, 2.4)}{f}</div>' for f in features)
+        html(f"""
+        <div class="empty">
+            <div class="empty-icon">{icon("scan", 28, GREEN_ACCENT, 1.7)}</div>
+            <h3>No analysis yet</h3>
+            <p>Add the patient's details, upload or capture a clear close-up of the skin, then run the analysis.
+            Results and the visual explanation will appear here.</p>
+            <div class="steps">
+                <div class="step"><div class="n">1</div><div class="t">Patient</div><div class="d">Name, age and gender</div></div>
+                <div class="step"><div class="n">2</div><div class="t">Image</div><div class="d">Upload or use the camera</div></div>
+                <div class="step"><div class="n">3</div><div class="t">Symptoms</div><div class="d">Optional questionnaire</div></div>
+                <div class="step"><div class="n">4</div><div class="t">Analyze</div><div class="d">AI result in seconds</div></div>
             </div>
-            """, unsafe_allow_html=True)
+            <div class="feature-list">{feats}</div>
+        </div>
+        """)
 
-        st.markdown(f'<div style="font-size:0.88rem; font-weight:600; color:{MUTED}; margin-top:8px;">Class Confidence Breakdown</div>', unsafe_allow_html=True)
-        order = np.argsort(probs)[::-1]
-        for i in order:
-            st.markdown(
-                f'<div class="skinai-classrow"><span>{class_names[i]}</span>'
-                f'<span>{probs[i]:.1%}</span></div>',
-                unsafe_allow_html=True
-            )
-            st.progress(float(probs[i]))
 
-        st.markdown('</div>', unsafe_allow_html=True)
+def page_analyze():
+    page_header("Diagnostics", "Skin Analysis",
+                "Classify a skin image as Acne, Eczema or Psoriasis — with explanation, uncertainty and guidance.",
+                f'{icon("shield", 13, GREEN_TEXT, 2.2)} Educational use only')
 
-        render_ai_guide(class_names[top], confidence)
-else:
-    st.markdown("""
-    <div class="skinai-status">
-        <span class="skinai-dot"></span>
-        <span>Ready to analyze. Upload or take a photo of the current patient to begin classification.</span>
-    </div>
-    """, unsafe_allow_html=True)
+    left, right = st.columns([5, 7], gap="large")
+
+    # ------------------------------------------------------------- inputs
+    with left:
+        with card("patient"):
+            card_title("user", "Patient", "Shown on the report and saved records", "STEP 1")
+            st.text_input("Full name", key="p_name", placeholder="e.g. Ali Khan")
+            c1, c2 = st.columns(2)
+            with c1:
+                st.number_input("Age", min_value=0, max_value=120, value=None, step=1, key="p_age", placeholder="Years")
+            with c2:
+                st.selectbox("Gender", ["Not specified", "Female", "Male", "Other"], key="p_gender")
+        patient = {
+            "name": st.session_state.get("p_name", "").strip(),
+            "age": st.session_state.get("p_age"),
+            "gender": "" if st.session_state.get("p_gender") in (None, "Not specified") else st.session_state.get("p_gender"),
+        }
+
+        image, raw_bytes = None, None
+        with card("image"):
+            card_title("image", "Skin image", "JPG, PNG or WEBP · clear close-up in good light", "STEP 2")
+            tab_upload, tab_camera = st.tabs(["Upload file", "Use camera"])
+            with tab_upload:
+                uploaded = st.file_uploader("Upload skin image", type=["jpg", "jpeg", "png", "webp"],
+                                            label_visibility="collapsed")
+                if uploaded is not None:
+                    raw_bytes, image = uploaded.getvalue(), Image.open(uploaded)
+            with tab_camera:
+                photo = st.camera_input("Take a photo", label_visibility="collapsed")
+                if photo is not None:
+                    raw_bytes, image = photo.getvalue(), Image.open(photo)
+            if image is not None:
+                p1, p2 = st.columns([3, 2])
+                with p1:
+                    st.image(image, width="stretch")
+                with p2:
+                    w, h = image.size
+                    html(f'<div class="note" style="margin-top:0;"><b style="color:var(--text);">Preview</b><br>'
+                         f'Original: {w} × {h}px<br>Model input: 224 × 224px<br>'
+                         f'Source: {"camera" if photo is not None and uploaded is None else "upload"}</div>')
+
+        with card("symptoms"):
+            card_title("clip", "Symptoms", "Optional · combined with the image using Bayes' rule", "STEP 3")
+            with st.expander("Answer symptom questions"):
+                for key, q in ae.SYMPTOM_QUESTIONS.items():
+                    st.selectbox(q["question"], [ae.NOT_SURE] + list(q["likelihood"].keys()), key=f"sym_{key}")
+
+        analyze = st.button("Analyze skin image", type="primary", width="stretch", disabled=image is None)
+
+    # ------------------------------------------------------------- state
+    if image is None:
+        st.session_state.result = None
+    else:
+        image_id = hashlib.md5(raw_bytes).hexdigest()
+        if st.session_state.get("image_id") != image_id:      # new image -> clear old result
+            st.session_state.image_id = image_id
+            st.session_state.result = None
+        if analyze:
+            with right:
+                with st.spinner("Running analysis — 5-view prediction, uncertainty, Grad-CAM, K-Means..."):
+                    st.session_state.result = analyze_image(image)
+
+    # ------------------------------------------------------------- results
+    with right:
+        res = st.session_state.get("result")
+        if image is None or not res:
+            if image is not None:
+                html(f'<div class="notice">{icon("activity", 17, TAN)}<div>Image ready. Press '
+                     f'<b>Analyze skin image</b> to run the AI.</div></div>')
+            empty_state()
+            return
+        render_results(res, image, patient)
+
+
+def render_results(res, image, patient):
+    # combine with symptoms (recomputed live, so answers can change after analysis)
+    answers = {k: st.session_state.get(f"sym_{k}", ae.NOT_SURE) for k in ae.SYMPTOM_QUESTIONS}
+    fused, used = ae.bayesian_fusion(res["tta_probs"], class_names, answers)
+    final = fused if used else res["tta_probs"]
+    top = int(np.argmax(final))
+    confidence = float(final[top])
+    uncertain = confidence < LOW_CONFIDENCE
+    res.update({
+        "fused_probs": fused, "symptoms_used": used, "final_probs": final,
+        "top": top, "confidence": confidence, "uncertain": uncertain,
+        "result_label": (f"Uncertain (closest match: {class_names[top]})" if uncertain else class_names[top]),
+    })
+    st.session_state.chat_context = {
+        "condition": class_names[top], "confidence": confidence, "uncertain": uncertain,
+        "certainty_level": res["uncertainty"]["level"], "area": res["area"]["percent"],
+    }
+
+    # out-of-distribution check
+    if not res["skin"]["is_skin"]:
+        html(f'<div class="notice">{icon("alert", 17, TAN)}<div><b>This doesn\'t look like a skin photo.</b> '
+             f'Only {res["skin"]["percent"]:.0f}% of the pixels have skin-like colour, so the model would only be '
+             f'guessing. Please upload a clear close-up of the skin.</div></div>')
+        if not st.checkbox("Show the result anyway"):
+            return
+
+    u, q = res["uncertainty"], res["quality"]
+    text_c, soft_c, bar_c = CLASS_COLORS[top % len(CLASS_COLORS)]
+
+    # ---- hero result ----
+    with card("result"):
+        title = "Uncertain" if uncertain else class_names[top]
+        sub = (f"Closest match: {class_names[top]} · below the {LOW_CONFIDENCE:.0%} confidence limit"
+               if uncertain else "Most likely condition")
+        basis = "Image + symptoms (Bayesian)" if used else "Image only · 5-view average"
+        cert_kind = {"High": "ok", "Medium": "", "Low": "warn"}[u["level"]]
+        badges = (badge(f'{icon("brain", 12, GREEN_TEXT if cert_kind == "ok" else TAN if cert_kind == "warn" else MUTED, 2.2)}'
+                        f'{u["level"]} certainty', cert_kind)
+                  + badge(basis)
+                  + badge("Sharp image" if q["sharp_ok"] else "Blurry image", "" if q["sharp_ok"] else "warn")
+                  + badge(q["light_label"], "" if q["light_ok"] else "warn"))
+        html(f"""
+        <div class="hero">
+            <div>
+                <div class="eyebrow">AI assessment · {res['time']}</div>
+                <div class="hero-title" style="color:{TAN if uncertain else text_c};">{title}</div>
+                <div class="hero-sub">{sub}</div>
+                <div class="badges">{badges}</div>
+            </div>
+            {ring(confidence, TAN if uncertain else bar_c)}
+        </div>
+        """)
+        html('<div style="height:16px;"></div>')
+        stats([
+            ("Certainty", f"{u['certainty']:.0%}", f"MC Dropout × {u['runs']}"),
+            ("Affected area", f"{res['area']['percent']:.1f}%", "K-Means estimate"),
+            ("Skin pixels", f"{res['skin']['percent']:.0f}%", "YCbCr skin check"),
+            ("Views", "5", "Test-Time Augmentation"),
+        ])
+        if uncertain:
+            html(f'<div class="notice warn">{icon("alert", 17, TAN)}<div>No single condition is reported. The image '
+                 f'may be unclear, or it may not show Acne, Eczema or Psoriasis — a dermatologist should review it.</div></div>')
+
+    # ---- probabilities ----
+    with card("probs"):
+        card_title("activity", "Class probabilities", "Final score for each condition")
+        prob_bars(final, class_names)
+
+    # ---- explainable AI ----
+    with card("xai"):
+        card_title("eye", "Visual explanation", "What the model looked at, and the region it found")
+        i1, i2, i3 = st.columns(3)
+        with i1:
+            st.image(ae.to_model_size(image), caption="Input (224 × 224)", width="stretch")
+        with i2:
+            if res["overlay"] is not None:
+                st.image(res["overlay"], caption=f"Grad-CAM · {class_names[res['image_top']]}", width="stretch")
+            else:
+                st.caption("Heatmap not available for this image.")
+        with i3:
+            st.image(res["area"]["overlay"], caption="Affected area · K-Means", width="stretch")
+        html('<div class="note">Grad-CAM: red/yellow regions influenced the decision most, blue regions barely mattered. '
+             'Green highlight: pixels K-Means grouped as the most inflamed region.</div>')
+
+        with st.expander("How the AI reached this result"):
+            rows = "".join(
+                f"<tr><td>{name}</td><td class='num'>{res['single_probs'][i]:.1%}</td><td class='num'>{res['tta_probs'][i]:.1%}</td>"
+                f"<td class='num'>±{u['std'][i]:.1%}</td><td class='num'>{(f'{fused[i]:.1%}' if used else '—')}</td></tr>"
+                for i, name in enumerate(class_names))
+            html(f"""
+            <table class="tbl">
+                <tr><th>Class</th><th>Single view</th><th>TTA · 5 views</th><th>MC spread</th><th>+ Symptoms</th></tr>
+                {rows}
+            </table>
+            <div class="note"><b>Single view</b>: one prediction. <b>TTA</b>: average over the photo flipped, rotated ±15°
+            and zoomed. <b>MC spread</b>: variation across {u['runs']} Monte Carlo Dropout runs (smaller = surer).
+            <b>+ Symptoms</b>: TTA result updated with the questionnaire using Bayes' rule ({used} answer{'s' if used != 1 else ''} used).</div>
+            """)
+
+    # ---- AI guide ----
+    with card("guide"):
+        tip, rest = guide_parts(class_names[top], confidence)
+        body = rest if tip is None else f"{tip} <b>See a doctor if</b> {rest}"
+        html(f"""
+        <div class="guide">
+            <div class="card-icon">{icon("steth", 16)}</div>
+            <div><h4 style="margin:0 0 4px 0;padding:0;font-size:0.98rem;font-weight:700;">AI Guide</h4>
+            <p>{body}</p>
+            <div class="note">Rule-based expert system · automated suggestion, not a medical diagnosis.</div></div>
+        </div>
+        """)
+
+    # ---- record, report, feedback ----
+    with card("actions"):
+        card_title("file", "Record & report", f"Scan ID {res['scan_id']}")
+        a1, a2 = st.columns(2)
+        saved = res["scan_id"] in st.session_state.setdefault("saved_scans", set())
+        with a1:
+            if st.button("Saved to patient record" if saved else "Save to patient record",
+                         width="stretch", disabled=saved, icon=":material/check:" if saved else ":material/save:"):
+                records.save_scan(res["scan_id"], patient, image, res)
+                st.session_state.saved_scans.add(res["scan_id"])
+                st.rerun()
+        with a2:
+            pdf_bytes = records.build_pdf(res, patient, class_names, image,
+                                          guide_text(class_names[top], confidence), TEST_METRICS["accuracy"])
+            name_part = re.sub(r"[^A-Za-z0-9]+", "_", patient["name"]).strip("_") or "patient"
+            st.download_button("Download PDF report", data=pdf_bytes, mime="application/pdf", icon=":material/download:",
+                               file_name=f"SkinAI_report_{name_part}_{res['scan_id'][:12]}.pdf", width="stretch")
+        if not patient["name"]:
+            html('<div class="note">Tip: add the patient\'s name so the record and report show it.</div>')
+
+        given = res["scan_id"] in st.session_state.setdefault("feedback_scans", set())
+        with st.expander("Doctor feedback — was the AI right?"):
+            if given:
+                st.success("Feedback saved. The image is stored with the doctor's label for future retraining.")
+            else:
+                html('<div class="note" style="margin-top:0;">A doctor can confirm or correct the AI. Corrected images are '
+                     'saved by label, ready to be added to the training data (human-in-the-loop learning).</div>')
+                verdict = st.radio("The AI's answer was", ["Correct", "Wrong"], horizontal=True, key="fb_verdict")
+                true_label = class_names[top]
+                if verdict == "Wrong":
+                    others = [c for c in class_names if c != class_names[top]] + ["Other condition", "Healthy skin"]
+                    true_label = st.selectbox("Correct diagnosis", others, key="fb_label")
+                notes = st.text_input("Notes (optional)", key="fb_notes")
+                if st.button("Submit feedback", width="stretch"):
+                    records.save_feedback(res["scan_id"], image, class_names[top], confidence,
+                                          verdict == "Correct", true_label, notes)
+                    st.session_state.feedback_scans.add(res["scan_id"])
+                    st.rerun()
+
+
+# =====================================================================
+# PAGE 2 — ASSISTANT (offline NLP chatbot)
+# =====================================================================
+def page_chat():
+    page_header("Assistant", "Ask SkinAI",
+                "An offline assistant that answers questions about skin conditions, your result and the AI.",
+                f'{icon("brain", 13, GREEN_TEXT, 2.2)} NLP · TF-IDF')
+
+    ctx = st.session_state.get("chat_context")
+    history = st.session_state.setdefault("chat_history", [])
+
+    _, mid, _ = st.columns([1, 10, 1])
+    with mid:
+        # ---- context + quick questions in one compact card ----
+        with card("chat_top"):
+            if ctx:
+                label = (f"Uncertain · closest {ctx['condition']}" if ctx["uncertain"]
+                         else f"{ctx['condition']} · {ctx['confidence']:.0%}")
+                html(f'<div class="ctx">{icon("check", 15, GREEN_BRIGHT, 2.4)}<div>Using your last scan: '
+                     f'<b>{label}</b> — ask "how do I treat it?" and the assistant knows what "it" means.</div></div>')
+            else:
+                html(f'<div class="ctx">{icon("scan", 15, TAN, 2.2)}<div>No scan yet — analyze an image first to ask '
+                     f'about your own result. General questions work anytime.</div></div>')
+            html('<div class="sb-label" style="margin:14px 0 8px 2px;">Quick questions</div>')
+            cols = st.columns(3)
+            for n, q in enumerate(chatbot.SUGGESTED_QUESTIONS):
+                with cols[n % 3]:
+                    if st.button(q, key=f"sugg_{n}", width="stretch"):
+                        st.session_state.pending_question = q
+
+        def ask(question):
+            reply = chatbot.answer(question, ctx)
+            history.append({"role": "user", "text": question})
+            history.append({"role": "assistant", "text": reply["answer"], "score": reply["score"],
+                            "matched": reply["matched"], "ctx": reply["topic_from_context"]})
+
+        pending = st.session_state.pop("pending_question", None)
+        if pending:
+            ask(pending)
+
+        # ---- conversation ----
+        if not history:
+            html(f"""
+            <div class="empty" style="padding-top:28px;">
+                <div class="empty-icon">{icon("chat", 28, GREEN_ACCENT, 1.7)}</div>
+                <h3>How can I help?</h3>
+                <p>Type a question below or tap a quick question. I understand English and some Roman Urdu
+                — e.g. <i>"eczema mein kya avoid karun?"</i></p>
+            </div>
+            """)
+        for msg in history:
+            with st.chat_message(msg["role"], avatar=":material/person:" if msg["role"] == "user" else ":material/biotech:"):
+                st.markdown(msg["text"])
+                if msg["role"] == "assistant" and msg.get("matched"):
+                    extra = " · used scan context" if msg.get("ctx") else ""
+                    st.caption(f"Matched “{msg['matched']}” · similarity {msg['score']:.2f}{extra}")
+        if history:
+            c1, c2 = st.columns([1, 3])
+            with c1:
+                if st.button("Clear conversation", icon=":material/delete:"):
+                    st.session_state.chat_history = []
+                    st.rerun()
+        typed = st.chat_input("Ask about acne, eczema, psoriasis, your result, or the AI...")
+        if typed:
+            ask(typed)
+            st.rerun()
+        with st.expander("How the assistant works"):
+            html('<div class="note" style="margin-top:0;">1. Your question is cleaned — Roman Urdu mapped to English, '
+                 'stop-words removed, words stemmed.<br>2. It becomes a TF-IDF vector.<br>3. Cosine similarity finds the '
+                 'closest known question in the knowledge base.<br>4. Your last scan is used as context.<br>'
+                 'Runs fully offline — no internet or API key needed.</div>')
+
+
+# =====================================================================
+# PAGE 3 — PATIENT RECORDS
+# =====================================================================
+def page_records():
+    page_header("Records", "Patient Records",
+                "Saved scans stored locally on this computer — history, progress and comparison.")
+
+    df = records.load_history()
+    if df.empty:
+        with card("rec_empty"):
+            html(f"""
+            <div class="empty">
+                <div class="empty-icon">{icon("db", 28, GREEN_ACCENT, 1.7)}</div>
+                <h3>No saved scans yet</h3>
+                <p>Analyze an image on the Analyze page and press <b>Save to patient record</b>.
+                Saved scans will appear here.</p>
+            </div>
+            """)
+        return
+
+    df["patient"] = df["patient"].fillna("Unnamed").astype(str)
+    patients = sorted(df["patient"].unique())
+    mode = df["result"].mode()
+    stats([
+        ("Total scans", str(len(df)), "saved records"),
+        ("Patients", str(len(patients)), "unique names"),
+        ("Most common", str(mode.iloc[0]) if not mode.empty else "—", "result"),
+        ("Avg. confidence", f"{df['confidence'].mean():.0f}%", "across scans"),
+    ])
+    html('<div style="height:16px;"></div>')
+
+    with card("rec_table"):
+        t1, t2 = st.columns([3, 2])
+        with t1:
+            card_title("db", "Scan history", "Latest first")
+        with t2:
+            who = st.selectbox("Patient", ["All patients"] + patients, label_visibility="collapsed")
+        view = df if who == "All patients" else df[df["patient"] == who]
+        show = view[["time", "patient", "age", "result", "confidence", "certainty", "area_percent"]].rename(columns={
+            "time": "Date & time", "patient": "Patient", "age": "Age", "result": "Result",
+            "confidence": "Confidence %", "certainty": "Certainty", "area_percent": "Affected area %"})
+        show["Age"] = show["Age"].apply(lambda a: "—" if pd.isna(a) or a == "" else str(int(float(a))))
+        st.dataframe(show.iloc[::-1], hide_index=True, width="stretch")
+        d1, d2 = st.columns([1, 1])
+        with d1:
+            st.download_button("Export CSV", data=view.to_csv(index=False).encode("utf-8"), icon=":material/download:",
+                               file_name="skinai_patient_records.csv", mime="text/csv")
+        with d2:
+            with st.popover("Delete all records", icon=":material/delete:"):
+                st.caption("This permanently deletes every saved scan on this computer.")
+                if st.button("Yes, delete everything", type="primary"):
+                    records.clear_history()
+                    st.session_state.saved_scans = set()
+                    st.rerun()
+
+    if who != "All patients":
+        c1, c2 = st.columns([7, 5], gap="medium")
+        with c1:
+            with card("rec_trend"):
+                card_title("chart", "Progress over time", f"{who} · confidence and affected area")
+                if len(view) >= 2:
+                    trend = view[["confidence", "area_percent"]].rename(
+                        columns={"confidence": "Confidence %", "area_percent": "Affected area %"}).reset_index(drop=True)
+                    trend.index = [f"Scan {i + 1}" for i in range(len(trend))]
+                    st.line_chart(trend, color=[GREEN_BRIGHT, TAN], height=250)
+                else:
+                    html('<div class="note">Save at least two scans of this patient to see a trend.</div>')
+        with c2:
+            with card("rec_compare"):
+                card_title("image", "Scan comparison", "Latest four scans")
+                recent = view.iloc[::-1].head(4)
+                cols = st.columns(2)
+                for n, (_, row) in enumerate(recent.iterrows()):
+                    path = records.scan_image_path(row["image_file"])
+                    with cols[n % 2]:
+                        if path:
+                            st.image(str(path), width="stretch")
+                        st.caption(f"{row['result']} · {row['confidence']}%  \n{row['time']}")
+
+
+# =====================================================================
+# PAGE 4 — MODEL INSIGHTS
+# =====================================================================
+def page_insights():
+    page_header("Model", "Model Insights",
+                "How the model was trained and how it performs on images it never saw during training.")
+
+    stats([
+        ("Test accuracy", f"{TEST_METRICS['accuracy']:.1%}", "unseen test images"),
+        ("Training images", f"{sum(DATASET_COUNTS.values()):,}", "DermNet · Kaggle"),
+        ("Classes", str(len(class_names)), " · ".join(class_names)),
+        ("Base model", "MobileNetV2", "ImageNet · fine-tuned"),
+    ])
+    html('<div style="height:16px;"></div>')
+
+    c1, c2 = st.columns(2, gap="medium")
+    with c1:
+        with card("ins_perf"):
+            card_title("activity", "Per-class performance", "Test set")
+            rows = "".join(f"<tr><td><b>{n}</b></td><td class='num'>{p:.2f}</td><td class='num'>{r:.2f}</td>"
+                           f"<td class='num'>{f:.2f}</td></tr>" for n, (p, r, f) in TEST_METRICS["per_class"].items())
+            html(f'<table class="tbl" style="margin-top:10px;"><tr><th>Class</th><th>Precision</th><th>Recall</th>'
+                 f'<th>F1-score</th></tr>{rows}</table>')
+            metrics_df = pd.DataFrame(
+                {"Precision": [v[0] for v in TEST_METRICS["per_class"].values()],
+                 "Recall": [v[1] for v in TEST_METRICS["per_class"].values()],
+                 "F1-score": [v[2] for v in TEST_METRICS["per_class"].values()]},
+                index=list(TEST_METRICS["per_class"].keys()))
+            st.bar_chart(metrics_df, stack=False, color=[GREEN_BRIGHT, TAN, RUST], height=240)
+            html('<div class="note"><b>Precision</b>: when the model says X, how often it is right. '
+                 '<b>Recall</b>: of all real X images, how many it found. <b>F1</b>: balance of the two.</div>')
+    with c2:
+        with card("ins_data"):
+            card_title("db", "Dataset", "Images per class · 70 / 15 / 15 split")
+            dist = pd.DataFrame({"Images": list(DATASET_COUNTS.values())}, index=list(DATASET_COUNTS.keys()))
+            st.bar_chart(dist, color=GREEN_BRIGHT, height=200, horizontal=True)
+            html('<div class="note">Classes are imbalanced, so class weights were used during training to stop the '
+                 'model from favouring Psoriasis.</div>')
+        with card("ins_train"):
+            card_title("layers", "Training setup")
+            html("""
+            <table class="tbl" style="margin-top:8px;">
+              <tr><td>Input</td><td>224 × 224 RGB, rescaled to [-1, 1]</td></tr>
+              <tr><td>Stage 1</td><td>Frozen MobileNetV2, new head trained (Adam 1e-3)</td></tr>
+              <tr><td>Stage 2</td><td>Last 30 layers fine-tuned (Adam 1e-5)</td></tr>
+              <tr><td>Regularisation</td><td>Augmentation, Dropout 0.3, EarlyStopping</td></tr>
+            </table>
+            """)
+
+    plots = [("training_curves.png", "Training & validation accuracy / loss"),
+             ("confusion_matrix.png", "Confusion matrix (test set)"),
+             ("wrong_predictions.png", "Examples the model got wrong")]
+    found = [(APP_DIR / f if (APP_DIR / f).exists() else APP_DIR / "assets" / f, cap) for f, cap in plots
+             if (APP_DIR / f).exists() or (APP_DIR / "assets" / f).exists()]
+    with card("ins_plots"):
+        card_title("chart", "Training results", "Exported from the Colab notebook")
+        if found:
+            cols = st.columns(len(found))
+            for col, (path, cap) in zip(cols, found):
+                with col:
+                    st.image(str(path), caption=cap, width="stretch")
+        else:
+            html('<div class="note">Put <b>training_curves.png</b>, <b>confusion_matrix.png</b> and '
+                 '<b>wrong_predictions.png</b> (downloaded from Colab) next to app.py to show them here.</div>')
+
+    with card("ins_tech"):
+        card_title("brain", "AI techniques used in SkinAI", "12 methods across 10 areas of AI")
+        techniques = [
+            ("Convolutional Neural Network", "Deep Learning", "Learns visual features — edges, textures, lesions — from images."),
+            ("Transfer Learning + Fine-tuning", "Deep Learning", "Reuses MobileNetV2 trained on 1.4M ImageNet photos; last 30 layers fine-tuned."),
+            ("Data Augmentation & Class Weights", "Machine Learning", "Random flips, rotations and zoom plus weighted loss against overfitting and imbalance."),
+            ("Test-Time Augmentation", "Deep Learning", "Averages predictions over 5 views of the photo for a more stable answer."),
+            ("Monte Carlo Dropout", "Uncertainty", "30 predictions with Dropout on; their spread and entropy give the certainty."),
+            ("Grad-CAM", "Explainable AI", "Gradients of the last conv layer show which regions drove the decision."),
+            ("Bayesian Inference", "Probabilistic Reasoning", "P(c | image, symptoms) ∝ P(c | image) · P(symptoms | c)."),
+            ("K-Means Clustering", "Unsupervised Learning", "Groups pixel colours in CIE-Lab space to estimate the affected area."),
+            ("Skin Detection (YCbCr)", "Computer Vision", "Rejects photos that are not skin (out-of-distribution input)."),
+            ("Rule-based Expert System", "Knowledge-based AI", "IF-THEN rules turn the result into doctor-visit guidance."),
+            ("TF-IDF Chatbot", "NLP", "Finds the closest known question with cosine similarity."),
+            ("Human-in-the-loop Feedback", "Active Learning", "Doctor-corrected images are stored by label for retraining."),
+        ]
+        rows = "".join(f"<tr><td><b>{t}</b></td><td><span class='tag'>{a}</span></td><td>{d}</td></tr>" for t, a, d in techniques)
+        html(f'<table class="tbl" style="margin-top:10px;"><tr><th>Technique</th><th>Area</th><th>Role in SkinAI</th></tr>{rows}</table>')
+
+    with card("ins_fb"):
+        card_title("steth", "Doctor feedback", "Human-in-the-loop review of AI results")
+        fb = records.load_feedback()
+        if fb.empty:
+            html('<div class="note">No doctor feedback yet. It appears here once a doctor confirms or corrects a result '
+                 'on the Analyze page.</div>')
+        else:
+            correct = fb["ai_correct"].astype(str).str.lower().eq("true")
+            html('<div style="height:10px;"></div>')
+            stats([
+                ("Reviewed", str(len(fb)), "scans checked"),
+                ("AI agreed", f"{correct.mean():.0%}", "doctor said correct"),
+                ("Corrections", str(int((~correct).sum())), "saved for retraining"),
+                ("Labels", str(fb["true_label"].nunique()), "in feedback set"),
+            ])
+            html('<div style="height:12px;"></div>')
+            fb_view = fb[["time", "predicted", "confidence", "ai_correct", "true_label", "notes"]].rename(columns={
+                "time": "Date & time", "predicted": "AI said", "confidence": "Confidence %",
+                "ai_correct": "AI correct?", "true_label": "Doctor's label", "notes": "Notes"}).fillna("")
+            st.dataframe(fb_view.iloc[::-1], hide_index=True, width="stretch")
+
+
+# =====================================================================
+# Router
+# =====================================================================
+{"Analyze": page_analyze, "Assistant": page_chat,
+ "Patient Records": page_records, "Model Insights": page_insights}[page]()
