@@ -128,7 +128,8 @@ def _safe(text):
 
 
 class _ReportPDF(FPDF):
-    GREEN = (31, 78, 46)
+    GREEN = (24, 24, 27)      # header bar: graphite
+    ACCENT = (194, 120, 10)   # section titles: amber
     DARK = (44, 34, 25)
     MUTED = (110, 100, 92)
 
@@ -156,7 +157,7 @@ class _ReportPDF(FPDF):
     def section(self, title):
         self.ln(3)
         self.set_font("Helvetica", "B", 12)
-        self.set_text_color(*self.GREEN)
+        self.set_text_color(*self.ACCENT)
         self.cell(0, 7, _safe(title), new_x="LMARGIN", new_y="NEXT")
         self.set_draw_color(200, 190, 180)
         self.line(self.l_margin, self.get_y(), 210 - self.r_margin, self.get_y())
@@ -236,7 +237,7 @@ def build_pdf(res, patient, class_names, image, guide, test_accuracy):
     pdf.set_text_color(*pdf.DARK)
     pdf.set_y(y0 + size + 8)
     pdf.para("Grad-CAM: red/yellow areas influenced the prediction most. "
-             "Green highlight: the region K-Means grouped as most inflamed.", size=9)
+             "Highlighted overlay: the region K-Means grouped as most inflamed.", size=9)
 
     pdf.section("AI Guide")
     pdf.para(guide)

@@ -180,7 +180,7 @@ def kmeans(points, k=3, iters=15, seed=42):
     return labels, centers
 
 
-def affected_area(image: Image.Image, skin_mask=None, k=3):
+def affected_area(image: Image.Image, skin_mask=None, k=3, highlight=(76, 209, 126)):
     """
     Group pixels by colour (CIE-Lab) into k clusters. The cluster that is most
     red/inflamed compared with normal skin is treated as the affected region.
@@ -201,7 +201,7 @@ def affected_area(image: Image.Image, skin_mask=None, k=3):
         percent = float(region.mean() * 100)
 
     arr = np.asarray(img, dtype=np.float32)
-    tint = np.array([76, 209, 126], dtype=np.float32)     # bright green highlight
+    tint = np.array(highlight, dtype=np.float32)          # highlight colour (matches the app theme)
     arr[region] = arr[region] * 0.45 + tint * 0.55
     return {"percent": min(percent, 100.0), "overlay": Image.fromarray(np.uint8(arr))}
 
