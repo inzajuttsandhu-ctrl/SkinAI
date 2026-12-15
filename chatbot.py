@@ -386,24 +386,27 @@ def answer(question, context=None):
 
     best_i, score = results[0]
     entry = KB[best_i]
+    # RAG-style retrieval step: the top-3 knowledge entries closest to the question
+    retrieved = [(KB[i]["q"][0], sc) for i, sc in results[:3]]
 
     if score < MIN_SCORE:
         return {"answer": "Sorry, I'm not sure about that. Try asking about the symptoms, causes, "
                           "treatment or triggers of Acne, Eczema or Psoriasis, about your scan "
                           "result, or about how the AI works.",
-                "score": score, "matched": None, "topic_from_context": False}
+                "score": score, "matched": None, "topic_from_context": False, "retrieved": retrieved}
 
     # a condition-specific answer but the user never said which condition
     if entry.get("topic") and not mentioned and not used_context:
         aspect = entry.get("aspect", "what")
         return {"answer": f"Which condition do you mean — Acne, Eczema or Psoriasis? For example: "
                           f"\"{ASPECT_QUESTIONS[aspect][0].format(c='eczema')}\".",
-                "score": score, "matched": entry["q"][0], "topic_from_context": False}
+                "score": score, "matched": entry["q"][0], "topic_from_context": False, "retrieved": retrieved}
 
     text = entry["a"]
     if text.startswith("@"):
         text = _result_answers(text, context)
-    return {"answer": text, "score": score, "matched": entry["q"][0], "topic_from_context": used_context}
+    return {"answer": text, "score": score, "matched": entry["q"][0], "topic_from_context": used_context,
+            "retrieved": retrieved}
 
 
 SUGGESTED_QUESTIONS = [

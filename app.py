@@ -26,6 +26,8 @@ from PIL import Image
 
 import ai_engine as ae
 import chatbot
+import knowledge as kb
+import optimizer
 import records
 
 APP_DIR = Path(__file__).resolve().parent
@@ -604,7 +606,7 @@ def card_title(icon_name, title, sub="", step=""):
          f'<div><h4>{title}</h4>{sub_html}</div>{step_html}</div>')
 
 
-PAGE_ART = {"Diagnostics": "scan", "Assistant": "chat", "Records": "db", "Model": "brain"}
+PAGE_ART = {"Diagnostics": "scan", "Assistant": "chat", "Records": "db", "Model": "brain", "Reasoning": "layers"}
 
 
 def page_header(eyebrow, title, sub, badge=None):
@@ -688,6 +690,11 @@ def guide_parts(predicted_class, confidence):
 
 
 def guide_text(predicted_class, confidence):
+    r = st.session_state.get("reasoning")
+    if r:
+        lines = [kb.ADVICE_TEXT[f] for f in kb.ADVICE_TEXT if f in r["known"]]
+        if lines:
+            return " ".join(lines)
     tip, rest = guide_parts(predicted_class, confidence)
     return rest if tip is None else f"{tip} See a doctor if {rest}"
 
@@ -695,8 +702,8 @@ def guide_text(predicted_class, confidence):
 # =====================================================================
 # Sidebar
 # =====================================================================
-NAV = ["Analyze", "Assistant", "Patient Records", "Model Insights"]
-NAV_ICONS = ["scan", "chat", "db", "chart"]
+NAV = ["Analyze", "Assistant", "Reasoning", "Patient Records", "Model Insights"]
+NAV_ICONS = ["scan", "chat", "layers", "db", "chart"]
 
 SKIN_TIPS = [
     "Apply moisturiser within 3 minutes of bathing to lock in water — it helps eczema-prone skin.",
@@ -953,6 +960,12 @@ with st.sidebar:
 # =====================================================================
 # PAGE 1 — ANALYZE
 # =====================================================================
+@st.cache_data(show_spinner=False)
+def ga_results():
+    """Genetic algorithm + hill climbing + brute force pick the best short questionnaire (week 5)."""
+    return optimizer.run_all()
+
+
 def analyze_image(img):
     """Run every AI step once and keep the results (so other buttons don't erase them)."""
     batch = ae.preprocess(img)
@@ -1044,9 +1057,16 @@ def page_analyze():
 
         with card("symptoms"):
             card_title("clip", "Symptoms", "Optional · combined with the image using Bayes' rule", "STEP 3")
+            ga = ga_results()
+            picked = [k for k, bit in zip(ga["keys"], ga["ga"]["mask"]) if bit]
             with st.expander("Answer symptom questions"):
-                for key, q in ae.SYMPTOM_QUESTIONS.items():
-                    st.selectbox(q["question"], [ae.NOT_SURE] + list(q["likelihood"].keys()), key=f"sym_{key}")
+                html(f'<div class="note" style="margin-top:0;">★ = chosen by a genetic algorithm as the {len(picked)} most '
+                     f'useful questions ({ga["ga"]["acc"]:.0%} accuracy on simulated patients). The rest are optional.</div>')
+                order = picked + [k for k in ae.SYMPTOM_QUESTIONS if k not in picked]
+                for key in order:
+                    q = ae.SYMPTOM_QUESTIONS[key]
+                    label = ("★ " if key in picked else "") + q["question"]
+                    st.selectbox(label, [ae.NOT_SURE] + list(q["likelihood"].keys()), key=f"sym_{key}")
 
         analyze = st.button("Analyze skin image", type="primary", width="stretch", disabled=image is None)
 
@@ -1092,6 +1112,12 @@ def render_results(res, image, patient):
         "condition": class_names[top], "confidence": confidence, "uncertain": uncertain,
         "certainty_level": res["uncertainty"]["level"], "area": res["area"]["percent"],
     }
+    # knowledge base: facts from this scan -> forward chaining (week 8)
+    facts = kb.facts_from_scan(class_names[top], confidence, res["uncertainty"]["level"],
+                               res["area"]["percent"], answers, res["quality"]["sharp_ok"])
+    known, fired = kb.forward_chain(facts)
+    st.session_state.reasoning = {"facts": sorted(facts), "known": known, "fired": fired,
+                                  "label": res["result_label"]}
 
     # out-of-distribution check
     if not res["skin"]["is_skin"]:
@@ -1174,16 +1200,25 @@ def render_results(res, image, patient):
             <b>+ Symptoms</b>: TTA result updated with the questionnaire using Bayes' rule ({used} answer{'s' if used != 1 else ''} used).</div>
             """)
 
-    # ---- AI guide ----
+    # ---- AI guide: rule-based expert system with forward chaining ----
     with card("guide"):
+        r = st.session_state.reasoning
+        advice = [kb.ADVICE_TEXT[f] for f in ["Advice(AcneCare)", "Advice(EczemaCare)", "Advice(AvoidScratching)",
+                                               "Advice(RetakePhoto)", "SeeDermatologist"] if f in r["known"]]
+        if not advice:
+            advice = ["No warning signs were found. If the skin gets worse or does not improve, see a dermatologist."]
         tip, rest = guide_parts(class_names[top], confidence)
-        body = rest if tip is None else f"{tip} <b>See a doctor if</b> {rest}"
+        if tip is not None and "SeeDermatologist" not in r["known"]:
+            advice.append(f"See a doctor if {rest}")
+        items = "".join(f"<li style='margin:0 0 4px 0;'>{a}</li>" for a in advice)
+        fired = " → ".join(rule["id"] for rule in r["fired"]) or "none"
         html(f"""
         <div class="guide">
             <div class="card-icon">{icon("steth", 16)}</div>
             <div><h4 style="margin:0 0 4px 0;padding:0;font-size:0.98rem;font-weight:700;">AI Guide</h4>
-            <p>{body}</p>
-            <div class="note">Rule-based expert system · automated suggestion, not a medical diagnosis.</div></div>
+            <ul style="margin:4px 0 0 18px;padding:0;font-size:0.9rem;line-height:1.55;">{items}</ul>
+            <div class="note">Expert system · forward chaining fired {fired} · not a medical diagnosis.
+            Open the Reasoning page to see the rules and the proof.</div></div>
         </div>
         """)
 
@@ -1261,7 +1296,8 @@ def page_chat():
             reply = chatbot.answer(question, ctx)
             history.append({"role": "user", "text": question})
             history.append({"role": "assistant", "text": reply["answer"], "score": reply["score"],
-                            "matched": reply["matched"], "ctx": reply["topic_from_context"]})
+                            "matched": reply["matched"], "ctx": reply["topic_from_context"],
+                        "retrieved": reply.get("retrieved", [])})
 
         pending = st.session_state.pop("pending_question", None)
         if pending:
@@ -1283,6 +1319,9 @@ def page_chat():
                 if msg["role"] == "assistant" and msg.get("matched"):
                     extra = " · used scan context" if msg.get("ctx") else ""
                     st.caption(f"Matched “{msg['matched']}” · similarity {msg['score']:.2f}{extra}")
+                    if msg.get("retrieved"):
+                        top3 = " · ".join(f"“{q}” {sc:.2f}" for q, sc in msg["retrieved"])
+                        st.caption(f"Retrieved (top 3): {top3}")
         if history:
             c1, c2 = st.columns([1, 3])
             with c1:
@@ -1301,7 +1340,134 @@ def page_chat():
 
 
 # =====================================================================
-# PAGE 3 — PATIENT RECORDS
+# PAGE 3 — REASONING (knowledge representation, logic, search: weeks 3, 4, 8)
+# =====================================================================
+REL_COLORS = {"IS-A": "#F5A524", "HAS-SYMPTOM": "#A6A6AE", "AFFECTS": "#7D828C", "TREATED-BY": "#C9CDD6",
+              "TRIGGERED-BY": "#73737B", "LINKED-TO": "#F87171", "PRESCRIBED-BY": "#C9CDD6",
+              "GIVEN-BY": "#C9CDD6", "DIAGNOSED-BY": "#F5A524"}
+
+
+def kg_dot(highlight=None):
+    """Knowledge graph as Graphviz DOT; nodes on `highlight` (a path) are drawn in amber."""
+    hl = set(highlight or [])
+    hl_edges = set(zip(highlight or [], (highlight or [])[1:]))
+    lines = ['digraph KG {', 'graph [bgcolor="transparent", rankdir=LR, pad=0.2, nodesep=0.25, ranksep=0.55];',
+             f'node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=10, color="{BORDER}", '
+             f'fillcolor="{CARD_DARK}", fontcolor="{TEXT}"];',
+             f'edge [fontname="Helvetica", fontsize=8, color="{FAINT}", fontcolor="{MUTED}", arrowsize=0.6];']
+    for n in kb.nodes():
+        if n in kb.CONDITIONS:
+            lines.append(f'"{n}" [fillcolor="{CARD_RAISED}", color="{GREEN_BRIGHT}", penwidth=1.6];')
+        if n in hl:
+            lines.append(f'"{n}" [fillcolor="{GREEN_BRIGHT}", fontcolor="#111113", color="{GREEN_BRIGHT}"];')
+    for s, r, o in kb.TRIPLES:
+        on_path = (s, o) in hl_edges or (o, s) in hl_edges
+        col = GREEN_BRIGHT if on_path else REL_COLORS.get(r, FAINT)
+        width = 2.4 if on_path else 0.8
+        lines.append(f'"{s}" -> "{o}" [label="{r}", color="{col}", penwidth={width}];')
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def page_reasoning():
+    page_header("Reasoning", "Knowledge & Reasoning",
+                "How SkinAI stores medical knowledge, reasons with rules and searches for explanations.",
+                f'{icon("layers", 13, GREEN_TEXT, 2.2)} Logic · KR · Search')
+
+    rel_count = len({r for _, r, _ in kb.TRIPLES})
+    stats([
+        ("Concepts", str(len(kb.nodes())), "nodes in the graph"),
+        ("Facts", str(len(kb.TRIPLES)), "(subject, relation, object)"),
+        ("Relations", str(rel_count), "IS-A, HAS-SYMPTOM ..."),
+        ("Rules", str(len(kb.RULES)), "IF-THEN, FOL style"),
+    ])
+    html('<div style="height:16px;"></div>')
+
+    # ---- search ----
+    with card("rs_search"):
+        card_title("scan", "Search the knowledge graph",
+                   "BFS, DFS, UCS and A* find a path between two concepts · weeks 3–4")
+        all_nodes = kb.nodes()
+        c1, c2 = st.columns(2)
+        with c1:
+            start = st.selectbox("Start concept", all_nodes, index=all_nodes.index("Severe itching"), key="kg_start")
+        with c2:
+            goal = st.selectbox("Goal concept", all_nodes, index=all_nodes.index("Dermatologist"), key="kg_goal")
+        rows = kb.compare_search(start, goal) if start != goal else []
+        if not rows:
+            html('<div class="note">Pick two different concepts.</div>')
+        else:
+            best = min(r["expanded"] for r in rows if r["path"])
+            body = "".join(
+                f"<tr><td><b>{r['algorithm']}</b></td><td>{r['structure']}</td>"
+                f"<td class='num'>{r['hops']}</td><td class='num'>{r['cost']}</td>"
+                f"<td class='num'>{r['expanded']}{' ★' if r['expanded'] == best else ''}</td>"
+                f"<td>{' → '.join(r['path'])}</td></tr>" for r in rows)
+            html(f'<table class="tbl" style="margin-top:6px;"><tr><th>Algorithm</th><th>Frontier</th><th>Hops</th>'
+                 f'<th>Cost</th><th>Expanded</th><th>Path found</th></tr>{body}</table>')
+            html('<div class="note">Edge costs: IS-A, HAS-SYMPTOM, AFFECTS 1 · TREATED-BY, TRIGGERED-BY, LINKED-TO 2. '
+                 'BFS finds the fewest hops, UCS and A* the lowest cost, DFS just the first path it reaches. '
+                 'A* uses h(n) = hops to the goal × 1 (the cheapest edge), which never overestimates, so it is '
+                 'admissible and A* stays optimal while expanding fewer nodes. ★ = fewest nodes expanded.</div>')
+            astar_path = next(r["path"] for r in rows if r["algorithm"] == "A*")
+            with st.expander("Show the knowledge graph with the A* path highlighted"):
+                st.graphviz_chart(kg_dot(astar_path), width="stretch")
+
+    # ---- rules + chaining ----
+    r = st.session_state.get("reasoning")
+    c1, c2 = st.columns([6, 5], gap="medium")
+    with c1:
+        with card("rs_forward"):
+            card_title("activity", "Forward chaining on your last scan", "Data-driven: facts → rules → new facts · week 8")
+            if not r:
+                html('<div class="note">Analyze an image first. The scan’s facts will be run through the rule base here.</div>')
+            else:
+                facts = "".join(f"<span class='badge' style='margin:0 6px 6px 0;'>{f}</span>" for f in r["facts"])
+                html(f'<div class="note" style="margin-top:4px;">Starting facts from <b>{r["label"]}</b>:</div>'
+                     f'<div style="margin-top:6px;">{facts}</div>')
+                if r["fired"]:
+                    steps = "".join(f"<tr><td class='num'>{i + 1}</td><td><b>{rule['id']}</b></td>"
+                                    f"<td>{' ∧ '.join(rule['if'])} → <b>{rule['then']}</b></td></tr>"
+                                    for i, rule in enumerate(r["fired"]))
+                    html(f'<table class="tbl" style="margin-top:10px;"><tr><th>Step</th><th>Rule</th>'
+                         f'<th>Fired</th></tr>{steps}</table>')
+                else:
+                    html('<div class="note">No rule fired for these facts.</div>')
+    with c2:
+        with card("rs_backward"):
+            card_title("steth", "Backward chaining: see a doctor?", "Goal-driven proof, like a Prolog query · week 8")
+            if not r:
+                html('<div class="note">Analyze an image first.</div>')
+            else:
+                proved, trace = kb.backward_chain("SeeDermatologist", set(r["facts"]))
+                verdict = ("Yes — a dermatologist visit is advised." if proved
+                           else "Not required by the rules — but see a doctor if it worsens.")
+                html(f'<div class="ctx" style="margin-top:4px;">{icon("check" if proved else "alert", 15, GREEN_BRIGHT if proved else TAN, 2.4)}'
+                     f'<div><b>Goal: SeeDermatologist</b><div class="note" style="margin-top:2px;">{verdict}</div></div></div>')
+                st.code("\n".join("  " * d + t for d, t in trace), language=None)
+
+    with card("rs_rules"):
+        card_title("clip", "Rule base", "First-order-logic style rules used by the AI Guide")
+        body = "".join(f"<tr><td><b>{rule['id']}</b></td><td>{rule['fol']}</td></tr>" for rule in kb.RULES)
+        html(f'<table class="tbl" style="margin-top:6px;"><tr><th>Rule</th><th>Logic</th></tr>{body}</table>')
+        html('<div class="note">∀ = for all · ∧ = and · ¬ = not · → = implies. Modus ponens: from P and P → Q, conclude Q. '
+             'Unknown facts count as false (closed-world assumption).</div>')
+
+    with card("rs_semantic"):
+        card_title("db", "Semantic network", "IS-A hierarchy with inheritance")
+        body = ""
+        for c in kb.CONDITIONS:
+            chain = " → ".join([c] + kb.ancestors(c))
+            inh = "; ".join(f"{r_} {o} (from {src})" for _, r_, o, src in kb.inherited_facts(c))
+            body += f"<tr><td><b>{c}</b></td><td>{chain}</td><td>{inh}</td></tr>"
+        html(f'<table class="tbl" style="margin-top:6px;"><tr><th>Condition</th><th>IS-A chain</th>'
+             f'<th>Inherited facts</th></tr>{body}</table>')
+        html('<div class="note">No condition stores “diagnosed by a dermatologist” itself: each inherits it from '
+             '“Skin condition” through IS-A links. Facts are stored as triples, as in a knowledge graph.</div>')
+
+
+# =====================================================================
+# PAGE 4 — PATIENT RECORDS
 # =====================================================================
 def page_records():
     page_header("Records", "Patient Records",
@@ -1381,7 +1547,7 @@ def page_records():
 
 
 # =====================================================================
-# PAGE 4 — MODEL INSIGHTS
+# PAGE 5 — MODEL INSIGHTS
 # =====================================================================
 def page_insights():
     page_header("Model", "Model Insights",
@@ -1446,7 +1612,7 @@ def page_insights():
                  '<b>wrong_predictions.png</b> (downloaded from Colab) next to app.py to show them here.</div>')
 
     with card("ins_tech"):
-        card_title("brain", "AI techniques used in SkinAI", "12 methods across 10 areas of AI")
+        card_title("brain", "AI techniques used in SkinAI", "Core methods behind the app")
         techniques = [
             ("Convolutional Neural Network", "Deep Learning", "Learns visual features — edges, textures, lesions — from images."),
             ("Transfer Learning + Fine-tuning", "Deep Learning", "Reuses MobileNetV2 trained on 1.4M ImageNet photos; last 30 layers fine-tuned."),
@@ -1460,9 +1626,118 @@ def page_insights():
             ("Rule-based Expert System", "Knowledge-based AI", "IF-THEN rules turn the result into doctor-visit guidance."),
             ("TF-IDF Chatbot", "NLP", "Finds the closest known question with cosine similarity."),
             ("Human-in-the-loop Feedback", "Active Learning", "Doctor-corrected images are stored by label for retraining."),
+            ("Knowledge graph + chaining", "Logic and KR", "Triples, IS-A inheritance, forward and backward chaining over FOL-style rules."),
+            ("BFS, DFS, UCS and A*", "Search", "Find and compare paths between concepts in the knowledge graph."),
+            ("Genetic algorithm + hill climbing", "Optimisation", "Choose the shortest useful symptom questionnaire."),
         ]
         rows = "".join(f"<tr><td><b>{t}</b></td><td><span class='tag'>{a}</span></td><td>{d}</td></tr>" for t, a, d in techniques)
         html(f'<table class="tbl" style="margin-top:10px;"><tr><th>Technique</th><th>Area</th><th>Role in SkinAI</th></tr>{rows}</table>')
+
+    # ---- week 5: genetic algorithm + hill climbing ----
+    ga = ga_results()
+    with card("ins_ga"):
+        card_title("activity", "Genetic algorithm: the best short questionnaire",
+                   "Local search and GA on simulated patients · week 5")
+        g1, g2 = st.columns([6, 5], gap="medium")
+        with g1:
+            import altair as alt
+            hist = pd.DataFrame([{"Generation": i, "Series": name, "Fitness": h[key]}
+                                 for i, h in enumerate(ga["ga"]["history"])
+                                 for name, key in [("Best", "best"), ("Population mean", "mean")]])
+            chart = alt.Chart(hist).mark_line(point=True, strokeWidth=2).encode(
+                x=alt.X("Generation:Q", title="Generation"),
+                y=alt.Y("Fitness:Q", scale=alt.Scale(zero=False), title="Fitness"),
+                color=alt.Color("Series:N", scale=alt.Scale(domain=["Best", "Population mean"],
+                                                            range=[GREEN_BRIGHT, FAINT]),
+                                legend=alt.Legend(orient="bottom", title=None)),
+            ).properties(height=230)
+            st.altair_chart(chart, width="stretch")
+        with g2:
+            picked = optimizer.mask_to_questions(ga["ga"]["mask"])
+            items = "".join(f"<li>{q}</li>" for q in picked)
+            html(f'<div class="note" style="margin-top:0;">The GA keeps <b>{len(picked)} of 6</b> questions:</div>'
+                 f'<ul style="margin:6px 0 0 18px;padding:0;font-size:0.88rem;line-height:1.55;">{items}</ul>')
+        rows = [("Genetic algorithm", ga["ga"]), ("Hill climbing", ga["hc"]), ("Brute force (all 63)", ga["bf"]),
+                ("Ask all 6 questions", ga["all"])]
+        body = "".join(f"<tr><td><b>{name}</b></td><td class='num'>{optimizer.mask_str(r_['mask'])}</td>"
+                       f"<td class='num'>{sum(r_['mask'])}</td><td class='num'>{r_['acc']:.1%}</td>"
+                       f"<td class='num'>{r_['fitness']:.3f}</td></tr>" for name, r_ in rows)
+        html(f'<table class="tbl" style="margin-top:8px;"><tr><th>Method</th><th>Chromosome</th><th>Questions</th>'
+             f'<th>Accuracy</th><th>Fitness</th></tr>{body}</table>')
+        html(f'<div class="note">Chromosome = 6 genes, one per question (1 = ask). Fitness = Naive Bayes accuracy on '
+             f'3,000 simulated patients − 0.02 per question asked. Population 10, tournament selection, single-point '
+             f'crossover, bit-flip mutation 0.1, elitism, 20 generations. The GA scored {ga["ga_evaluated"]} of '
+             f'{ga["search_space"]} possible subsets and matched the brute-force optimum. With no questions the best '
+             f'guess is right {ga["none_acc"]:.0%} of the time. Simulated data comes from the same likelihood tables, '
+             f'so these are demonstration numbers, not clinical accuracy.</div>')
+
+    # ---- weeks 1–2: agent view ----
+    with card("ins_agent"):
+        card_title("brain", "SkinAI as an intelligent agent", "PEAS, environment and paradigms · weeks 1–2")
+        html("""
+        <table class="tbl" style="margin-top:6px;">
+          <tr><th>PEAS</th><th>SkinAI</th></tr>
+          <tr><td><b>Performance</b></td><td>Correct class, honest confidence, safe referral when unsure, fast answer</td></tr>
+          <tr><td><b>Environment</b></td><td>Skin photos (any light, angle, skin tone), patient answers, doctor feedback</td></tr>
+          <tr><td><b>Actuators</b></td><td>Result screen, AI Guide advice, chatbot replies, PDF report, saved records</td></tr>
+          <tr><td><b>Sensors</b></td><td>Upload or camera image, symptom questionnaire, typed questions, feedback form</td></tr>
+        </table>
+        <table class="tbl" style="margin-top:14px;">
+          <tr><th>Environment property</th><th>SkinAI</th><th>Why</th></tr>
+          <tr><td>Observable</td><td>Partially</td><td>One photo cannot show everything a doctor examines</td></tr>
+          <tr><td>Deterministic</td><td>Stochastic</td><td>Lighting, camera and skin vary; MC Dropout is random by design</td></tr>
+          <tr><td>Episodic</td><td>Episodic</td><td>Each scan is judged on its own</td></tr>
+          <tr><td>Static</td><td>Static</td><td>The photo does not change while the model thinks</td></tr>
+          <tr><td>Discrete</td><td>Continuous input, discrete output</td><td>Pixel values in, one of 3 classes out</td></tr>
+          <tr><td>Agents</td><td>Single</td><td>No opponent, so adversarial search (minimax) does not apply</td></tr>
+        </table>
+        <div class="note">Agent type: a <b>learning agent</b>. Performance element = CNN + rules; critic = the doctor’s
+        feedback; learning element = retraining on corrected images; problem generator = the Uncertain state that asks
+        for a doctor. It combines all three paradigms: symbolic (expert-system rules), sub-symbolic (CNN) and
+        statistical (Naive Bayes, Monte Carlo Dropout).</div>
+        """)
+
+    # ---- week 16: model card ----
+    with card("ins_card"):
+        card_title("shield", "Model card", "Responsible AI · week 16")
+        html(f"""
+        <table class="tbl" style="margin-top:6px;">
+          <tr><td><b>Purpose</b></td><td>Educational first hint for Acne, Eczema, Psoriasis; not a diagnosis</td></tr>
+          <tr><td><b>Data</b></td><td>3,874 DermNet images (Kaggle), 70 / 15 / 15 stratified split</td></tr>
+          <tr><td><b>Model</b></td><td>MobileNetV2, transfer learning, fine-tuned last 30 layers</td></tr>
+          <tr><td><b>Performance</b></td><td>{TEST_METRICS['accuracy']:.1%} test accuracy; Psoriasis recall 0.53 is the weak spot</td></tr>
+          <tr><td><b>Bias risks</b></td><td>Mostly clinical photos; darker skin tones and phone photos may be under-represented</td></tr>
+          <tr><td><b>Transparency</b></td><td>Grad-CAM heatmap, certainty score, rules fired, chatbot match scores</td></tr>
+          <tr><td><b>Privacy</b></td><td>Runs locally; records stay on this computer and are excluded from GitHub</td></tr>
+          <tr><td><b>Accountability</b></td><td>Human-in-the-loop: below 60% confidence the AI refers to a doctor; doctors can correct it</td></tr>
+        </table>
+        """)
+
+    # ---- course coverage ----
+    with card("ins_course"):
+        card_title("layers", "Course coverage", "Where each week of the AI course appears in SkinAI")
+        weeks = [
+            ("1", "AI, history, paradigms", "Symbolic rules + sub-symbolic CNN + statistical Bayes in one system", "Whole app"),
+            ("2", "Agents, PEAS", "PEAS table, environment types, learning-agent design", "Insights"),
+            ("3", "Uninformed search", "BFS, DFS and UCS over the knowledge graph", "Reasoning"),
+            ("4", "Informed search, A*", "A* with an admissible hop heuristic, nodes expanded compared", "Reasoning"),
+            ("5", "Local search, GA", "Hill climbing and a genetic algorithm choose the questionnaire", "Insights, Analyze ★"),
+            ("6", "Adversarial search", "Not used: diagnosis has no opponent (single-agent environment)", "—"),
+            ("7", "NLP", "Tokenize, stop words, stemming, TF-IDF, cosine similarity chatbot", "Assistant"),
+            ("8", "Logic, KR", "Triples, semantic network, FOL rules, forward and backward chaining", "Reasoning, AI Guide"),
+            ("10", "Machine learning", "Supervised CNN, unsupervised K-Means, human feedback loop", "Analyze"),
+            ("11", "Data preprocessing", "Resize, scaling to [−1, 1], augmentation, class weights, corrupt-file check", "Training"),
+            ("12", "Naive Bayes, evaluation", "Symptom fusion, train/val/test split, precision, recall, F1", "Analyze, Insights"),
+            ("13", "Perceptron, neurons", "Output layer: 3 neurons, z = w·x + b over 1,280 features, softmax", "Model"),
+            ("14", "Deep learning", "CNN layers, ReLU6, backprop, Adam, epochs, dropout, early stopping", "Model"),
+            ("15", "RAG, CAG", "Retrieval step: top-3 knowledge entries by cosine similarity (no LLM)", "Assistant"),
+            ("16", "Responsible AI", "Model card, bias notes, privacy, explainability, human-in-the-loop", "Insights"),
+        ]
+        body = "".join(f"<tr><td class='num'><b>{w}</b></td><td>{t}</td><td>{d}</td><td><span class='tag'>{p}</span></td></tr>"
+                       for w, t, d, p in weeks)
+        html(f'<table class="tbl" style="margin-top:6px;"><tr><th>Week</th><th>Topic</th><th>In SkinAI</th>'
+             f'<th>Where</th></tr>{body}</table>')
+        html('<div class="note">14 of 15 taught weeks are used in working code. Week 6 is left out on purpose.</div>')
 
     with card("ins_fb"):
         card_title("steth", "Doctor feedback", "Human-in-the-loop review of AI results")
@@ -1489,5 +1764,5 @@ def page_insights():
 # =====================================================================
 # Router
 # =====================================================================
-{"Analyze": page_analyze, "Assistant": page_chat,
+{"Analyze": page_analyze, "Assistant": page_chat, "Reasoning": page_reasoning,
  "Patient Records": page_records, "Model Insights": page_insights}[page]()
