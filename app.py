@@ -1011,10 +1011,31 @@ HEADER_CSS = """
   [data-testid="stHeader"]::after { content: "SkinAI"; position: absolute; left: 62px; top: 50%; transform: translateY(-50%);
     font-weight: 800; font-size: 1.15rem; letter-spacing: -0.02em; color: #EAD49F; pointer-events: none; }
   [data-testid="stExpandSidebarButton"] { width: 34px !important; height: 34px !important; }
-  .block-container, [data-testid="stMainBlockContainer"] { padding-top: 3.9rem !important; }
+  .block-container, [data-testid="stMainBlockContainer"] { padding-top: 0.2rem !important; }
 }
 """
 html(f"<style>{HEADER_CSS}</style>")
+
+# Light gold touches on the main cards, and no grey "fade" while the app reruns.
+MAIN_GOLD_CSS = """
+html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] { background: var(--bg) !important; }
+[data-stale="true"], [data-testid="stElementContainer"][data-stale="true"], .stale-element { opacity: 1 !important; filter: none !important; transition: none !important; }
+[data-testid="stAppViewBlockContainer"], [data-testid="stMainBlockContainer"] { opacity: 1 !important; filter: none !important; }
+
+[class*="st-key-card_"] { border: 1px solid rgba(234,212,159,0.22) !important; border-top: 2px solid #D9BF82 !important; }
+.card-icon, .empty-icon { background: rgba(234,212,159,0.12) !important; border: 1px solid rgba(234,212,159,0.35) !important; }
+.card-icon svg, .empty-icon svg { stroke: #EAD49F !important; }
+.card-step { color: #EAD49F !important; border: 1px solid rgba(234,212,159,0.40) !important; background: rgba(234,212,159,0.06) !important; }
+.card-title .sub { color: #CDB98F !important; }
+.step { background: rgba(234,212,159,0.05) !important; border: 1px solid rgba(234,212,159,0.22) !important; }
+.step .n { background: #EAD49F !important; border-color: #EAD49F !important; color: #2E2009 !important; }
+.banner { border-color: rgba(234,212,159,0.22) !important; border-left: 4px solid #D9BF82 !important; }
+.banner .page-eyebrow { color: #EAD49F !important; }
+.banner .page-eyebrow::before { background: #EAD49F !important; }
+[data-testid="stTextInputRootElement"], [data-testid="stNumberInputContainer"], [data-baseweb="select"] > div {
+  border-color: rgba(234,212,159,0.28) !important; }
+"""
+html(f"<style>{MAIN_GOLD_CSS}</style>")
 
 with st.sidebar:
     html(f'<div class="sbx-brand"><span class="sbx-ver">{VERSION.upper()}</span>'
