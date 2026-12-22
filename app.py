@@ -106,16 +106,16 @@ THEMES = {
         sb1="#0C4140", sb2="#08302F", sb3="#052121", sb_text="#CFF4EE", sb_muted="#94CCC4", sb_faint="#62968F",
         sb_icon="#86CBC1", banner_mid="#0A3B3A", tint="#0B4F4A",
     ),
-    "Graphite Amber": dict(    # monochrome graphite + amber
-        bg="#0D0D0F", card="#18181B", raised="#222226", sunk="#121215", border="#36363C", border_soft="#27272C",
-        hover="#2C2C31", glass1="#1D1D21", glass2="#111113", text="#F4F4F5", muted="#A6A6AE", faint="#73737B",
+    "Graphite Amber": dict(    # warm espresso brown + gold
+        bg="#1C150E", card="#271E14", raised="#32271A", sunk="#20180F", border="#4D3D27", border_soft="#3B2F1F",
+        hover="#3A2E1F", glass1="#2C2217", glass2="#1F180F", text="#F8F1E4", muted="#C9B796", faint="#93805F",
         a="#F5A524", a_strong="#C2780A", a_deep="#5C3A06", a_deep2="#472D05", a_mid="#DB8E15",
         a_light="#FFD48C", a_lighter="#FFF0D3", a_text="#F8DBA9",
-        g="#C9CDD6", g_light="#E6E8ED", g_dark="#7D828C", g_text="#F4F5F7", g_soft="#26282D", on_g="#141518",
-        c3="#F87171", c3_soft="#3A1A1A", notice="#211C14", notice_border="#4E4230",
+        g="#DCCBA8", g_light="#EEE3CB", g_dark="#93805F", g_text="#F8F1E4", g_soft="#30261A", on_g="#1C150E",
+        c3="#F87171", c3_soft="#3A1A1A", notice="#2C2214", notice_border="#5C4828",
         sb1="#202024", sb2="#17171A", sb3="#0F0F11", sb_text="#E6E6E9", sb_muted="#A6A6AE", sb_faint="#74747C",
-        sb_icon="#A6A6AE", banner_mid="#2A2214", tint="#5C3A06",
-        btn="#F5A524", btn_text="#111113", btn_hover="#FFB547",
+        sb_icon="#A6A6AE", banner_mid="#3A2B16", tint="#5C3A06",
+        btn="#F5A524", btn_text="#1C150E", btn_hover="#FFB547",
     ),
 }
 DEFAULT_THEME = "Graphite Amber"
@@ -947,7 +947,7 @@ html(f"<style>{FLAT_CSS}</style>")
 
 # Light golden sidebar: soft champagne background, dark-brown text, open/close button always visible.
 GOLD_CSS = """
-[data-testid="stSidebar"] { background: #F4E6C3 !important; border-right: 1px solid #E2CD95 !important; }
+[data-testid="stSidebar"] { background: #EAD49F !important; border-right: 1px solid #D6BC7E !important; }
 [data-testid="stSidebar"] * { color: #3A2A10; }
 [data-testid="stSidebarHeader"] { padding: 10px 12px 0 12px !important; height: auto !important; min-height: 0 !important;
   display: flex !important; justify-content: flex-end !important; }
@@ -955,53 +955,66 @@ GOLD_CSS = """
 
 /* open / close buttons */
 [data-testid="stSidebarCollapseButton"] { display: flex !important; visibility: visible !important; opacity: 1 !important; }
-[data-testid="stSidebarCollapseButton"] button { background: #EAD7A4 !important; border-radius: 9px !important;
-  width: 34px !important; height: 34px !important; border: 1px solid #DCC38A !important; }
-[data-testid="stSidebarCollapseButton"] button:hover { background: #E2CB8C !important; }
+[data-testid="stSidebarCollapseButton"] button { background: #DFC487 !important; border-radius: 9px !important;
+  width: 34px !important; height: 34px !important; border: 1px solid #CFB16C !important; }
+[data-testid="stSidebarCollapseButton"] button:hover { background: #D6B972 !important; }
 [data-testid="stSidebarCollapseButton"] button, [data-testid="stSidebarCollapseButton"] button * { color: #5A4214 !important; }
 [data-testid="stSidebarCollapseButton"] svg, [data-testid="stSidebarHeader"] svg { color: #5A4214 !important; fill: #5A4214 !important; }
 [data-testid="stExpandSidebarButton"] { display: flex !important; visibility: visible !important; opacity: 1 !important;
-  background: #F4E6C3 !important; border-radius: 9px !important; width: 36px !important; height: 36px !important;
+  background: #EAD49F !important; border-radius: 9px !important; width: 36px !important; height: 36px !important;
   align-items: center !important; justify-content: center !important; }
 [data-testid="stExpandSidebarButton"], [data-testid="stExpandSidebarButton"] * { color: #5A4214 !important; }
 [data-testid="stExpandSidebarButton"] svg { color: #5A4214 !important; fill: #5A4214 !important; }
 
 /* brand */
-.sbx-brand { background: rgba(255,255,255,0.50) !important; border: 1px solid #E5D19C !important; }
+.sbx-brand { background: rgba(255,255,255,0.50) !important; border: 1px solid #D9BF82 !important; }
 .sbx-logo { background: #C9952E !important; }
 .sbx-logo svg { stroke: #FFFFFF !important; }
 .sbx-name { color: #2E2009 !important; }
 .sbx-tag { color: #8A6A2E !important; }
-.sbx-ver { background: #EAD7A4 !important; color: #5A4214 !important; }
+.sbx-ver { background: #DFC487 !important; color: #5A4214 !important; }
 .sbx-label { color: #9A7A3A !important; }
-.sbx-label::after { background: #E2CD95 !important; }
+.sbx-label::after { background: #D6BC7E !important; }
 
 /* navigation */
 [data-testid="stSidebar"] [data-testid="stRadioOption"] p { color: #4A3610 !important; font-weight: 500 !important; }
 [data-testid="stSidebar"] [data-testid="stRadioOption"]::after { background: #8A6A2E !important; }
 [data-testid="stSidebar"] [data-testid="stRadioOption"]:hover { background: rgba(255,255,255,0.45) !important; }
 [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] {
-  background: #FFFFFF !important; border: 1px solid #E5D19C !important; }
+  background: #FFFFFF !important; border: 1px solid #D9BF82 !important; }
 [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] p { color: #2E2009 !important; font-weight: 600 !important; }
 [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"]::after { background: #C9952E !important; }
 [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"]::before { background: #C9952E !important; }
 
 /* model health card */
-.sbx-card, .sbx-foot, .sbx-tip { background: rgba(255,255,255,0.45) !important; border: 1px solid #E5D19C !important; }
+.sbx-card, .sbx-foot, .sbx-tip { background: rgba(255,255,255,0.45) !important; border: 1px solid #D9BF82 !important; }
 .sbx-tip { border-left: 3px solid #C9952E !important; }
 .sbx-tip-h svg { stroke: #C9952E !important; }
 .sbx-tip-h { color: #8A6A2E !important; }
 .sbx-tip p, .sbx-foot .t, .sbx-h-title, .sbx-tile .v { color: #2E2009 !important; }
-.sbx-tile { background: rgba(255,255,255,0.55) !important; border: 1px solid #EBDAAE !important; }
+.sbx-tile { background: rgba(255,255,255,0.55) !important; border: 1px solid #DDC690 !important; }
 .sbx-tile .k, .sbx-h-sub, .sbx-foot .s { color: #8A6A2E !important; }
 .sbx-ring b { color: #2E2009 !important; }
-.sbx-ring svg circle:first-of-type { stroke: #EAD7A4 !important; }
+.sbx-ring svg circle:first-of-type { stroke: #DFC487 !important; }
 .sbx-ring svg circle:last-of-type { stroke: #C9952E !important; }
-.sbx-online { color: #5A4214 !important; border: 1px solid #DCC38A !important; background: transparent !important; }
+.sbx-online { color: #5A4214 !important; border: 1px solid #CFB16C !important; background: transparent !important; }
 .sbx-online .sb-dot { background: #4CAF50 !important; box-shadow: none !important; }
 .sbx-avatar { background: #C9952E !important; color: #FFFFFF !important; }
 """
 html(f"<style>{GOLD_CSS}</style>")
+
+# Slim top bar on phones: brand name next to the open button, no big empty gap.
+HEADER_CSS = """
+@media (max-width: 768px) {
+  [data-testid="stHeader"] { background: var(--card) !important; height: 56px !important;
+    border-bottom: 2px solid #EAD49F !important; }
+  [data-testid="stHeader"]::after { content: "SkinAI"; position: absolute; left: 62px; top: 50%; transform: translateY(-50%);
+    font-weight: 800; font-size: 1.15rem; letter-spacing: -0.02em; color: #EAD49F; pointer-events: none; }
+  [data-testid="stExpandSidebarButton"] { width: 34px !important; height: 34px !important; }
+  .block-container, [data-testid="stMainBlockContainer"] { padding-top: 3.9rem !important; }
+}
+"""
+html(f"<style>{HEADER_CSS}</style>")
 
 with st.sidebar:
     html(f'<div class="sbx-brand"><span class="sbx-ver">{VERSION.upper()}</span>'
