@@ -934,7 +934,12 @@ FLAT_CSS = """
   [data-testid="stSidebarCollapseButton"] { display: flex !important; visibility: visible !important; opacity: 1 !important; }
   [data-testid="stSidebarCollapseButton"] button { background: var(--a-deep) !important; border-radius: 9px !important; }
   [data-testid="stSidebarCollapseButton"] svg { color: #FFFFFF !important; fill: #FFFFFF !important; }
-  [data-testid="stSidebar"] { min-width: 270px !important; max-width: 85vw !important; }
+  /* fixed overlay with one fixed width, so it is either fully open or fully hidden (never stuck half-way) */
+  [data-testid="stSidebar"] { position: fixed !important; top: 0 !important; left: 0 !important; height: 100dvh !important;
+    width: min(85vw, 320px) !important; min-width: 0 !important; max-width: none !important; z-index: 999991 !important; }
+  [data-testid="stSidebar"][data-collapsed="true"] { transform: translateX(-105%) !important; }
+  [data-testid="stSidebar"][data-collapsed="false"] { transform: none !important; box-shadow: 8px 0 30px rgba(0,0,0,0.45) !important; }
+  [data-testid="stSidebarContent"] { height: 100dvh !important; }
   .sbx-tip, .sbx-foot { display: none !important; }
 }
 """
