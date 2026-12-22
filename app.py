@@ -49,7 +49,7 @@ st.set_page_config(
     page_title="SkinAI — AI Dermatology Assistant",
     page_icon="🔬",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",   # open on computers, closed on phones
 )
 
 # =====================================================================
@@ -914,6 +914,33 @@ FLAT_CSS = """
 .sbx-tip { background: rgba(0,0,0,0.18) !important; border: 1px solid rgba(255,255,255,0.07) !important;
            border-left: 3px solid var(--g) !important; }
 .sbx-avatar { background: var(--g-dark) !important; color: #FFFFFF !important; }
+
+/* ---------- sidebar stays still: no scrolling inside it ---------- */
+[data-testid="stSidebarContent"] { overflow: hidden !important; }
+@media (min-width: 769px) {
+  [data-testid="stSidebarHeader"] { height: 0 !important; min-height: 0 !important; padding: 0 !important; overflow: hidden !important; }
+  [data-testid="stSidebarUserContent"] { padding-top: 1rem !important; }
+}
+[data-testid="stSidebarUserContent"] { padding-bottom: 0.5rem !important; }
+/* golden edge instead of the grey/brown scrollbar line */
+[data-testid="stSidebar"] { border-right: 2px solid var(--a) !important; }
+[data-testid="stSidebar"] ::-webkit-scrollbar { width: 0 !important; height: 0 !important; }
+[data-testid="stSidebar"] * { scrollbar-width: none !important; }
+[data-testid="stSidebarResizeHandle"], [data-testid="stSidebar"] + div[style*="cursor"] { display: none !important; }
+/* short screens: drop the extra cards so everything fits without scrolling */
+@media (max-height: 900px) { .sbx-foot { display: none !important; } }
+@media (max-height: 780px) { .sbx-tip { display: none !important; } }
+@media (max-height: 740px) { .sbx-tiles { display: none !important; } }
+
+/* ---------- phones: sidebar opens and closes ---------- */
+@media (max-width: 768px) {
+  [data-testid="stSidebarContent"] { overflow-y: auto !important; }
+  [data-testid="stSidebarCollapseButton"] { display: flex !important; visibility: visible !important; opacity: 1 !important; }
+  [data-testid="stSidebarCollapseButton"] button { background: var(--a-deep) !important; border-radius: 9px !important; }
+  [data-testid="stSidebarCollapseButton"] svg { color: #FFFFFF !important; fill: #FFFFFF !important; }
+  [data-testid="stSidebar"] { min-width: 270px !important; max-width: 85vw !important; }
+  .sbx-tip, .sbx-foot { display: none !important; }
+}
 """
 html(f"<style>{FLAT_CSS}</style>")
 
